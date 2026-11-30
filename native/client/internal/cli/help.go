@@ -63,6 +63,13 @@ SH
     neubox docker restart <container>     在当前沙盒中重启运行中容器；会中断原程序
     neubox docker status <container>      查看容器状态与设备授权
 
+本机节点（只作用于运行命令的这台机器，不跟随远程 Worker 地址）:
+    neubox node status                     节点组件、服务与维护模式概览
+    neubox node setup                      配置 runtime 与 Docker、迁移数据库、启动 Worker
+    neubox node pause / resume             停服（排空→备份→清理）／恢复调度
+    neubox node update <package.rpm>       日常升级：暂停 → 安装或重装 → setup 并健康检查
+    neubox node db / sandbox / test        数据库、设备沙盒与实机验收
+
 常用选项:
     --device-num N      自动分配 N 张卡；默认 1；0 表示不申请卡
     --device ID         指定卡号，可重复；也可用 --devices 1,3
@@ -137,6 +144,49 @@ submit 选项:
     NEU_BOX_URL             Worker 地址，默认 http://127.0.0.1:59075
     NEU_BOX_USER            沙盒与任务使用的用户名
 
+本机节点维护:
+    所有 neubox node 动作只管理当前机器，不读 NEU_BOX_URL，也不会到远程节点
+    执行管理员操作；node status 的健康检查只连本机 worker.env 里的端口。
+    需要 root 的动作请自己加 sudo（客户端不自动提权），缺少节点组件会直接报错。
+    status 是当前终端的沙盒状态，check 是 Worker 连通性；node status 才看本机
+    组件、服务与维护模式。
+    setup/pause/resume/db/sandbox/test 由 neuboxd 随包发布的隐藏维护模式执行，
+    它是独立短进程，不启动后台服务、不提供远程管理员接口；--config 可写在
+    动作前或后，默认 /etc/neu-box/worker.env。
+    日常升级用 neubox node update <package.rpm>：暂停旧 Worker → 安装或同版本
+    重装 → 用新程序 setup 并健康检查。本机尚未安装时用 dnf install 装第一次。
+    目前只有 status 支持 --json；其他 node 动作会明确拒绝而不是输出伪 JSON。
+
 完整示例: neubox help
+`)
+}
+
+// printNodeHelp 是 `neubox node` 自己的简短帮助。
+func (a *app) printNodeHelp() {
+	fmt.Fprint(a.out, `neubox node — 本机节点维护
+
+只作用于运行命令的这台机器；不会根据 NEU_BOX_URL 去远程执行管理员操作。
+需要 root 的动作按命令使用 sudo，客户端不会自动提权。
+
+    neubox node status                  组件路径、服务状态、维护模式、健康检查
+    neubox node setup [--timeout N]     配置 runtime 与 Docker、迁移数据库、启动 Worker
+    neubox node pause [--timeout N]     排空任务、备份数据、清理设备后停服
+    neubox node resume                  恢复仍在运行 Worker 的调度
+    neubox node db <status|migrate|check|backup|restore> [--input FILE]
+    neubox node sandbox <参数...>         native sandbox 管理命令
+    neubox node test [pytest 参数...]    部署后实机验收套件
+    neubox node update [--timeout N] [--skip-pause] <package.rpm>
+                                        暂停 → 安装或重装 → setup 并健康检查
+
+全局选项（可写在动作前或后）:
+    --config PATH                       本机 Worker 配置文件；优先级
+                                        显式 --config > NEU_BOX_CONFIG > /etc 默认
+    --json                              机器可读输出；目前仅 node status 支持
+
+需要 root 的动作请自己加 sudo；客户端不会自动提权。node 命令不会访问
+NEU_BOX_URL 指向的远端节点。
+
+首次安装时 neubox 尚不存在，先用 dnf install 安装 neuboxd RPM，再用
+neubox node setup 启动。日常升级用 neubox node update，不需要手改版本号。
 `)
 }

@@ -29,14 +29,22 @@ type app struct {
 	worker          *api.Client
 	getPID          func() int
 	getPPID         func() int
+	geteuid         func() int
+	getenv          func(string) string
 	getwd           func() (string, error)
+	environ         func() []string
 	insideContainer func() bool
 	readFile        func(string) ([]byte, error)
 	lookPath        LookPathFn
 	execFn          ExecFn
 	outputFn        OutputFn
-	runFn           RunFn
-	startFn         StartFn
+	// probeFn 与 outputFn 相同，但丢弃子进程 stderr：只读能力探测不能把旧
+	// daemon 的用法报错漏到 node status 的输出里。
+	probeFn          OutputFn
+	runFn            RunFn
+	startFn          StartFn
+	node             *nodeConfig
+	nodeWorkerClient *api.Client
 }
 
 // Run executes one CLI invocation and returns its process exit code.
@@ -54,12 +62,16 @@ func newApp(out, errOut io.Writer) *app {
 		worker:          api.NewClient(cfg.workerURL),
 		getPID:          os.Getpid,
 		getPPID:         os.Getppid,
+		geteuid:         os.Geteuid,
+		getenv:          os.Getenv,
 		getwd:           os.Getwd,
+		environ:         os.Environ,
 		insideContainer: runningInsideContainer,
 		readFile:        os.ReadFile,
 		lookPath:        defaultLookPath,
 		execFn:          defaultExec,
 		outputFn:        defaultOutput,
+		probeFn:         defaultProbe,
 		runFn:           defaultRun,
 		startFn:         defaultStart,
 	}
@@ -106,7 +118,16 @@ func (a *app) run(args []string) int {
 		a.printHelp()
 		return 0
 	}
-	if len(args) > 1 && (args[1] == "-h" || args[1] == "--help") {
+	if len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
+		// 子命令自己的帮助优先：`neubox node --help` 不能打印根帮助。
+		if args[0] == "node" || args[0] == "n" {
+			a.printNodeHelp()
+			return 0
+		}
+		a.printHelp()
+		return 0
+	}
+	if len(args) > 2 && (args[1] == "-h" || args[1] == "--help") {
 		a.printHelp()
 		return 0
 	}
@@ -125,6 +146,10 @@ func (a *app) run(args []string) int {
 			a.printVerboseHelp()
 			return 0
 		}
+		if len(args) == 2 && args[1] == "node" {
+			a.printNodeHelp()
+			return 0
+		}
 		if len(args) != 1 {
 			return a.usageError("用法: neubox help [verbose]")
 		}
@@ -132,7 +157,11 @@ func (a *app) run(args []string) int {
 		return 0
 	case "version", "-v", "--version":
 		if a.jsonOutput {
-			_ = printJSONValue(a.out, map[string]any{"version": version})
+			_ = printJSONValue(a.out, map[string]any{
+				"version":      version,
+				"api_version":  requiredAPIVersion,
+				"capabilities": clientCapabilities,
+			})
 		} else {
 			printFields(a.out, outputField{"version", version})
 		}
@@ -151,6 +180,8 @@ func (a *app) run(args []string) int {
 		return a.runStatus(args[1:])
 	case "check", "ck":
 		return a.runCheck(args[1:])
+	case "node":
+		return a.runNode(args[1:])
 	case "docker", "dk":
 		return a.runDocker(args[1:])
 	case "join", "j":

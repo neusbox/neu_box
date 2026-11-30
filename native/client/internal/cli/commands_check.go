@@ -9,7 +9,13 @@ import (
 
 // requiredAPIVersion 是本客户端要求的最低 worker API 版本。
 // worker 0.4.0 起使用 /tasks 资源接口（API v2）；低于该版本不兼容。
+// 兼容性只由协议版本与真实能力决定，不看双方的业务版本字符串。
 const requiredAPIVersion = 2
+
+// clientCapabilities 让自动化按能力判断兼容性，而不是比对 semver。
+var clientCapabilities = []string{
+	"tasks-v2", "sandbox-v2", "node-local-maintenance",
+}
 
 // healthResponse 对应 worker GET /healthz。
 type healthResponse struct {

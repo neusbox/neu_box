@@ -82,6 +82,13 @@ func defaultLookPath(file string) (string, error) {
 	return exec.LookPath(file)
 }
 
+// defaultProbe 只取 stdout，丢弃 stderr：能力探测的输出不能污染调用方。
+func defaultProbe(path string, args ...string) ([]byte, error) {
+	command := exec.Command(path, args...)
+	command.Stderr = nil
+	return command.Output()
+}
+
 func defaultOutput(path string, args ...string) ([]byte, error) {
 	command := exec.Command(path, args...)
 	command.Stderr = os.Stderr

@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -19,6 +20,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RPM_DIR = Path(__file__).resolve().parent
 DEFAULT_BUILD = ROOT / "build" / "release"
+
+# RPM 的 Version/Release 必须路径安全且不含 '-'（版本分隔符）。
+_RELEASE_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~]*")
+
+
+def _api_version() -> int:
+    """读 Worker 包声明的 HTTP API 版本（真实兼容性依据之一）。"""
+    text = (ROOT / "src" / "neu_box" / "__init__.py").read_text(
+        encoding="utf-8"
+    )
+    match = re.search(r"^API_VERSION\s*=\s*(\d+)", text, re.M)
+    if not match:
+        raise SystemExit("cannot read API_VERSION from src/neu_box/__init__.py")
+    return int(match.group(1))
 
 
 def _project_version() -> str:
@@ -95,6 +110,15 @@ def _publish_file(source: Path, destination: Path) -> None:
     finally:
         temporary.unlink(missing_ok=True)
     print(destination)
+
+
+def _publish_latest(source: Path, alias: Path) -> None:
+    """发布/刷新稳定别名副本；内容与带构建号的产物完全一致。"""
+    if alias.is_symlink():
+        # 允许把上次的软链直接换成普通文件副本，保证 update 拿到的是一份
+        # 自洽的包（不会因为符号链接指向被清掉的旧构建而失效）。
+        alias.unlink()
+    _publish_file(source, alias)
 
 
 def _run(command: list[str]) -> None:
@@ -272,15 +296,92 @@ def _validate_deployment_tests(bundle: Path) -> None:
             )
 
 
-def _validate_worker_version(worker: Path, expected: str) -> None:
-    observed = _capture(
-        [str(worker), "--version"],
-        f"checking PyInstaller Worker version: {worker}",
-    ).strip()
-    if observed != expected:
+# 业务版本字符串只用于展示与排错，不是兼容性依据：RPM Version、Worker
+# __version__、客户端展示值可以不同，构建不因它们不一致而拒绝。真正的检查是
+# 角色/API/schema、架构、原生 ABI、能力与二进制存在性。
+def _read_component_version(binary: Path, description: str) -> str:
+    """读组件自报的展示版本；读不到也不阻止构建。"""
+    try:
+        return _capture(
+            [str(binary), "--version"],
+            f"reading {description} version: {binary}",
+        ).strip()
+    except SystemExit:
+        return "unknown"
+
+
+def _probe_worker(worker: Path, expected_api: int) -> dict:
+    """探测**实际待打包的** Worker，而不是只相信退出码。
+
+    只读自检（`__node_maintenance__ self-check --json`）证明这个可执行文件确实
+    是能维护本机的 Worker：角色是 worker、API 版本够、维护模式在。业务版本
+    字符串可以不同，但角色/API/能力不对就是打包错误 —— 一个同架构的
+    /bin/true 也能以 0 退出，所以必须校验内容。
+    """
+    raw = _capture(
+        [str(worker), "__node_maintenance__", "self-check", "--json"],
+        f"probing the packaged Worker: {worker}",
+        timeout=120,
+    )
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
         raise SystemExit(
-            "PyInstaller Worker version does not match RPM Version: "
-            f"worker={observed!r}, rpm={expected!r}"
+            f"packaged Worker self-check did not return JSON ({worker}): "
+            f"{raw.strip()[:300]!r}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise SystemExit(
+            f"packaged Worker self-check returned {type(payload).__name__}, "
+            "expected an object"
+        )
+    if payload.get("role") != "worker":
+        raise SystemExit(
+            f"packaged Worker reports role={payload.get('role')!r}, expected "
+            f"'worker' ({worker})"
+        )
+    observed_api = payload.get("api_version")
+    if not isinstance(observed_api, int) or observed_api < expected_api:
+        raise SystemExit(
+            f"packaged Worker reports api_version={observed_api!r}, but the RP"
+            f"M ships API {expected_api}; the bundle is stale ({worker})"
+        )
+    capabilities = payload.get("capabilities") or []
+    if "node-local-maintenance" not in capabilities:
+        raise SystemExit(
+            "packaged Worker does not advertise node-local-maintenance; "
+            f"`neubox node ...` would have no maintenance mode ({worker})"
+        )
+    if payload.get("maintenance_mode") != "embedded":
+        raise SystemExit(
+            f"packaged Worker maintenance_mode={payload.get('maintenance_mode')!r}, "
+            f"expected 'embedded' ({worker})"
+        )
+    # 必须是真正的整数：缺失、字符串或 bool 都不能当作"兼容性可选项"放过。
+    schema_version = payload.get("schema_version")
+    if not isinstance(schema_version, int) or isinstance(schema_version, bool):
+        raise SystemExit(
+            "packaged Worker must report an integer schema_version, got "
+            f"{schema_version!r} ({worker})"
+        )
+    if schema_version <= 0:
+        raise SystemExit(
+            f"packaged Worker reports schema_version={schema_version} ({worker})"
+        )
+    return payload
+
+
+def _record_component_version(observed: str, expected: str, description: str) -> None:
+    """中性记录展示版本差异。
+
+    解耦之后"组件自报版本 != RPM Version"是正常状态，不是问题：只把实际值写进
+    manifest 供排错，不打印 warning、不要求任何处理。
+    """
+    if observed:
+        print(
+            f"info: {description} 展示版本 {observed}（RPM Version {expected}；"
+            "仅展示，不参与兼容性判断）",
+            flush=True,
         )
 
 
@@ -345,7 +446,14 @@ def _validate_bpf_object(path: Path) -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", default=_project_version())
-    parser.add_argument("--release", default="1")
+    parser.add_argument(
+        "--release",
+        default=None,
+        help=(
+            "RPM release 标识；默认自动生成一个 UTC 构建标识。构建入口 "
+            "build_release.py 会生成一次并把同一个值传进来"
+        ),
+    )
     parser.add_argument(
         "--worker-bundle",
         type=_path,
@@ -390,12 +498,6 @@ def _parser() -> argparse.ArgumentParser:
         default=ROOT / "deploy" / "systemd" / "neuboxd.service",
     )
     parser.add_argument(
-        "--ctl-bundle",
-        type=_path,
-        default=DEFAULT_BUILD / "pyinstaller-dist" / "neuboxctl",
-        help="prebuilt PyInstaller onedir bundle of the management CLI",
-    )
-    parser.add_argument(
         "--tests-bundle",
         type=_path,
         default=DEFAULT_BUILD / "pyinstaller-dist" / "neu-box-deployment-tests",
@@ -411,21 +513,32 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="only emit the rpmbuild source tarball and rendered spec",
     )
+    parser.set_defaults(latest_alias=True)
+    parser.add_argument(
+        "--no-latest-alias",
+        dest="latest_alias",
+        action="store_false",
+        help=(
+            "do not publish the stable neuboxd-latest.<arch>.rpm copy next to "
+            "the versioned RPM (default: publish it, so `neubox node update` "
+            "has one fixed path)"
+        ),
+    )
     parser.add_argument(
         "--allow-external-inputs",
         action="store_true",
         help=(
-            "allow non-repository info/config/unit inputs only for "
-            "a development Release ending in '.dev'"
+            "allow non-repository info/config/unit inputs (explicit switch; "
+            "not inferred from the version or release string)"
         ),
     )
     return parser
 
 
 def _validate_args(args: argparse.Namespace) -> None:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+~]*", args.version):
+    if not _RELEASE_PATTERN.fullmatch(args.version):
         raise SystemExit("RPM version must be path-safe and must not contain '-'")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+~]*", args.release):
+    if not _RELEASE_PATTERN.fullmatch(args.release):
         raise SystemExit("RPM release must be path-safe and must not contain '-'")
     if platform.machine() not in {"x86_64", "aarch64"}:
         raise SystemExit(f"unsupported build architecture: {platform.machine()}")
@@ -449,14 +562,10 @@ def _validate_args(args: argparse.Namespace) -> None:
         for description, (observed, expected) in repository_inputs.items()
         if observed.resolve() != expected.resolve()
     ]
-    if external_inputs and not (
-        getattr(args, "allow_external_inputs", False)
-        and args.release.endswith(".dev")
-    ):
+    if external_inputs and not getattr(args, "allow_external_inputs", False):
         raise SystemExit(
             "production packaging requires repository-owned inputs; "
-            "external inputs require "
-            "--allow-external-inputs and a Release ending in '.dev': "
+            "external inputs require the explicit --allow-external-inputs switch: "
             + ", ".join(external_inputs)
         )
 
@@ -471,7 +580,11 @@ def _validate_args(args: argparse.Namespace) -> None:
         args.worker_bundle,
         worker,
     )
-    _validate_worker_version(worker, args.version)
+    worker_version = _read_component_version(worker, "PyInstaller Worker")
+    _record_component_version(worker_version, args.version, "PyInstaller Worker")
+    args.worker_version = worker_version
+    # 真实探针结果留到 manifest 里，与迁移文件算出的 schema 一起交叉校验。
+    args.worker_probe = _probe_worker(worker, _api_version())
     _require_file(args.sandbox_executable, "native sandbox", executable=True)
     _validate_native_sandbox(args.sandbox_executable)
     _require_file(args.bpf_object, "precompiled BPF object")
@@ -495,11 +608,10 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise SystemExit(
             f"Go client did not return a JSON version: {client_version_json!r}"
         ) from exc
-    if client_version != args.version:
-        raise SystemExit(
-            f"Go client version {client_version!r} does not match RPM "
-            f"Version {args.version!r}"
-        )
+    _record_component_version(
+        str(client_version), args.version, "Go client",
+    )
+    args.client_version = str(client_version)
     _require_dir(args.runtime_bin_dir, "OCI runtime binary directory")
     for name in ("neu-box-runtime", "neu-box-hook"):
         binary = args.runtime_bin_dir / name
@@ -517,9 +629,6 @@ def _validate_args(args: argparse.Namespace) -> None:
         ROOT / "deploy" / "config" / "runtime.env.example",
         "runtime configuration example",
     )
-    _require_dir(args.ctl_bundle, "PyInstaller management CLI bundle")
-    ctl = args.ctl_bundle / "neuboxctl"
-    _require_file(ctl, "management CLI entry point", executable=True)
     _require_dir(args.tests_bundle, "deployment acceptance suite bundle")
     _validate_deployment_tests(args.tests_bundle)
     _require_file(ROOT / "LICENSE", "license")
@@ -541,6 +650,7 @@ def _validate_args(args: argparse.Namespace) -> None:
 
 
 def _compose_source(args: argparse.Namespace, topdir: Path) -> tuple[Path, Path]:
+    api_version = _api_version()
     name = f"neuboxd-{args.version}"
     source_root = topdir / "source" / name
     rootfs = source_root / "rootfs"
@@ -549,11 +659,6 @@ def _compose_source(args: argparse.Namespace, topdir: Path) -> tuple[Path, Path]
         args.worker_bundle,
         rootfs / "usr" / "libexec" / "neu-box" / "neuboxd",
     )
-    private_root = rootfs / "usr" / "libexec" / "neu-box"
-    _copy_tree(args.ctl_bundle, private_root / "ctl")
-    private_bin = private_root / "bin"
-    private_bin.mkdir(parents=True, exist_ok=True)
-    (private_bin / "neuboxctl").symlink_to("../ctl/neuboxctl")
     _copy_file(
         args.sandbox_executable,
         rootfs / "usr" / "libexec" / "neu-box" / "neu-box-sandbox",
@@ -605,17 +710,51 @@ def _compose_source(args: argparse.Namespace, topdir: Path) -> tuple[Path, Path]
                                "migrations").iterdir()
         if re.fullmatch(r"[0-9]{4}_[a-z0-9_]+\.(?:sql|py)", path.name)
     )
+    probe = getattr(args, "worker_probe", {}) or {}
+    worker_version = getattr(args, "worker_version", "") or "unknown"
+    client_version = getattr(args, "client_version", "") or "unknown"
+    packaged_schema = max(
+        (int(name[:4]) for name in migration_files), default=0,
+    )
+    probed_schema = probe.get("schema_version")
+    if probed_schema != packaged_schema:
+        raise SystemExit(
+            "packaged Worker reports schema_version="
+            f"{probed_schema!r} but this RPM ships migrations up to "
+            f"{packaged_schema}; rebuild the Worker bundle from the current source"
+        )
+
     manifest = {
         "component": "neuboxd",
         "bundled_components": ["worker", "client", "runtime"],
+        # version/release 是排错用的展示信息；兼容性只看 api_version、
+        # schema_version、compatibility 里列出的真实能力与 ABI。
         "version": args.version,
+        "worker_version": worker_version,
+        "client_version": client_version,
         "release": args.release,
-        "api_version": 2,
-        "schema_version": max(
-            (int(name[:4]) for name in migration_files), default=0,
-        ),
+        "api_version": api_version,
+        "schema_version": packaged_schema,
         "migrations": migration_files,
-        "upgrade": "pause-dnf-install-setup",
+        "compatibility": {
+            "api_version": api_version,
+            "schema_version": packaged_schema,
+            "architecture": platform.machine(),
+            "capabilities": [
+                "tasks-v2",
+                "sandbox-v2",
+                "containers-v2",
+                "node-local-maintenance",
+            ],
+            "runtime_abi": {"oci_runtime_spec": "1.0",
+                            "hook_phase": "createRuntime"},
+        },
+        "entrypoints": {
+            "client": "/usr/local/bin/neubox",
+            "daemon": "/usr/libexec/neu-box/neuboxd/neuboxd",
+            "node_maintenance": "__node_maintenance__",
+        },
+        "upgrade": "node-update",
     }
     manifest_path = rootfs / "usr" / "share" / "neu-box" / "manifest.json"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -674,7 +813,14 @@ def _compose_source(args: argparse.Namespace, topdir: Path) -> tuple[Path, Path]
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    parser = _parser()
+    args = parser.parse_args()
+    if not args.release:
+        # 直接调用本脚本时也要有默认构建标识，和 build_release.py 行为一致。
+        sys.path.insert(0, str(ROOT / "deploy"))
+        from buildinfo import generate_build_id
+
+        args.release = generate_build_id()
     _validate_args(args)
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -714,6 +860,12 @@ def main() -> int:
         for package in packages:
             destination = args.output_dir / package.name
             _publish_file(package, destination)
+            if args.latest_alias:
+                # 稳定别名：`neubox node update` 有一条固定命令，不用手抄构建
+                # 号，也不会让 shell 通配符展开成多个参数。真实带构建号的产物
+                # 仍然保留，用于排错和复现。
+                alias = args.output_dir / f"neuboxd-latest.{platform.machine()}.rpm"
+                _publish_latest(destination, alias)
     return 0
 
 

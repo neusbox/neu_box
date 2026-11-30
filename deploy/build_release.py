@@ -18,6 +18,9 @@ BUILD_ROOT = Path(
     os.environ.get("NEU_BOX_BUILD_ROOT", ROOT / "build" / "release"),
 ).expanduser().resolve()
 
+sys.path.insert(0, str(ROOT / "deploy"))
+from buildinfo import resolve_release  # noqa: E402
+
 
 def _run(
     command: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None = None,
@@ -143,30 +146,25 @@ def _build_worker(dist_dir: Path, work_dir: Path) -> None:
     ])
 
 
-def _build_ctl(dist_dir: Path, work_dir: Path) -> None:
-    # ``neuboxd`` 是 daemon，管理命令单独打 ``neuboxctl``，避免 daemon
-    # 暴露 setup/pause/resume/db。
-    shutil.rmtree(dist_dir / "neuboxctl", ignore_errors=True)
-    shutil.rmtree(work_dir, ignore_errors=True)
-    _run([
-        sys.executable,
-        "-m", "PyInstaller",
-        "--log-level=WARN",
-        "--clean",
-        "--noconfirm",
-        "--distpath", str(dist_dir),
-        "--workpath", str(work_dir),
-        str(ROOT / "deploy" / "pyinstaller" / "neuboxctl.spec"),
-    ])
-    entry = dist_dir / "neuboxctl" / "neuboxctl"
-    _run([str(entry), "help"])
+def _check_maintenance_mode(bundle: Path) -> None:
+    """打包后自检：隐藏维护模式真的在产物里，并且不会去 serve。
+
+    漏收集隐藏模块的表现是部署机上 ``neubox node setup`` 直接
+    ModuleNotFoundError；单元测试跑的是源码树导入，抓不到这种情况。这里用打
+    出来的解释器跑一次维护模式的帮助，只做一次导入，不需要 root，也不会启动
+    后台服务。
+    """
+    entry = bundle / "neuboxd"
+    _run([str(entry), "--version"])
+    _run([str(entry), "__node_maintenance__", "help"])
+    _run([str(entry), "__node_maintenance__", "db", "--help"])
 
 
 def _build_deployment_tests(dist_dir: Path, work_dir: Path) -> None:
     """打包第 3 层实机验收套件。
 
     产物自带 pytest 和套件源码，部署机不需要 Python —— 装完 worker RPM 就能
-    ``neuboxctl test``。
+    ``neubox node test``。
     """
     shutil.rmtree(dist_dir / "neu-box-deployment-tests", ignore_errors=True)
     shutil.rmtree(work_dir, ignore_errors=True)
@@ -189,7 +187,14 @@ def main() -> int:
     _require_pidfd_open()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default=str(ROOT / "dist" / "rpm"))
-    parser.add_argument("--release", default="1", help="RPM release number")
+    parser.add_argument(
+        "--release",
+        default=None,
+        help=(
+            "RPM release 标识；默认自动生成一个 UTC 构建标识（同一次构建只生成"
+            "一次并透传给打包）。显式指定用于复现某个构建"
+        ),
+    )
     parser.add_argument(
         "--source-only",
         action="store_true",
@@ -197,6 +202,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     version = _version()
+    release = resolve_release(args.release)
+    print(f"build: version={version} release={release}", flush=True)
 
     native_build = BUILD_ROOT / "native-sandbox"
     pyinstaller_dist = BUILD_ROOT / "pyinstaller-dist"
@@ -204,7 +211,7 @@ def main() -> int:
 
     _build_native(native_build)
     _build_worker(pyinstaller_dist, pyinstaller_work / "worker")
-    _build_ctl(pyinstaller_dist, pyinstaller_work / "ctl")
+    _check_maintenance_mode(pyinstaller_dist / "neuboxd")
     _build_deployment_tests(
         pyinstaller_dist, pyinstaller_work / "deployment-tests",
     )
@@ -214,10 +221,9 @@ def main() -> int:
     command = [
         sys.executable,
         str(ROOT / "deploy" / "rpm" / "build_rpm.py"),
-        "--release", args.release,
+        "--release", release,
         "--output-dir", str(Path(args.output_dir).expanduser().resolve()),
         "--worker-bundle", str(pyinstaller_dist / "neuboxd"),
-        "--ctl-bundle", str(pyinstaller_dist / "neuboxctl"),
         "--tests-bundle", str(pyinstaller_dist / "neu-box-deployment-tests"),
         "--sandbox-executable", str(native_build / "neu-box-sandbox"),
         "--bpf-object", str(native_build / "device_block.o"),

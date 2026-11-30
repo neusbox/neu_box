@@ -5,9 +5,12 @@
 #   ./scripts/build.sh                  本机架构
 #   GOARCH=arm64 ./scripts/build.sh     交叉构建
 #   NEUBOX_GO=$HOME/go/bin/go ./scripts/build.sh
+#   NEUBOX_VERSION=0.6.0 ./scripts/build.sh
 #
-# 版本号与 Worker 同源：取自仓库根 src/neu_box/__init__.py 的 __version__，
-# 发布包构建（deploy/build_release.py）注入的是同一个值，客户端不再独立发版。
+# 客户端不需要 Worker 源码树才能编译：版本字符串只用于展示与排错。默认取
+# `build.sh` 旁边的 git 描述；没有 git 时退化为 dev。顶层构建
+# （deploy/build_release.py）仍可显式注入同一个展示值，但任何一方都不因业务
+# 版本字符串不同而拒绝构建或工作 —— 兼容性由 API 版本和真实能力决定。
 #
 # 工具链要求由 go.mod 的 go 指令保证；GOTOOLCHAIN=local 禁止自动下载新工具链，
 # 所以过旧的 go 会直接构建失败，而不是悄悄换一个版本去编译。
@@ -25,15 +28,12 @@ if ! command -v "$GO_BIN" >/dev/null 2>&1; then
     exit 1
 fi
 
-VERSION_FILE="$REPO_ROOT/src/neu_box/__init__.py"
-if [ ! -f "$VERSION_FILE" ]; then
-    echo "error: 找不到 Worker 版本文件: $VERSION_FILE" >&2
-    exit 1
-fi
-VERSION="$(sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$VERSION_FILE" | head -n 1 | tr -d '[:space:]')"
+VERSION="${NEUBOX_VERSION:-}"
 if [ -z "$VERSION" ]; then
-    echo "error: 无法从 $VERSION_FILE 解析 __version__" >&2
-    exit 1
+    VERSION="$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
+fi
+if [ -z "$VERSION" ]; then
+    VERSION="dev"
 fi
 
 ARCH="${GOARCH:-$("$GO_BIN" env GOARCH)}"
