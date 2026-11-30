@@ -93,7 +93,6 @@ func TestWaitReturnsFailureForFailedTask(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD:native/client/internal/cli/commands_wait_test.go
 func TestWaitReportsCancelledTask(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if strings.HasSuffix(request.URL.Path, "/log") {
@@ -113,7 +112,9 @@ func TestWaitReportsCancelledTask(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "state: cancelled") {
 		t.Fatalf("unexpected stderr: %s", errOut.String())
-=======
+	}
+}
+
 func TestWaitSnapshotsAndTaskHealth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
@@ -156,6 +157,5 @@ func TestWaitSnapshotsAndTaskHealth(t *testing.T) {
 		if code != 124 && !strings.Contains(out.String(), `"log_tail":"recent log\n"`) {
 			t.Fatalf("missing log tail: %s", out.String())
 		}
->>>>>>> origin/main:client/neubox/internal/cli/commands_wait_test.go
 	}
 }

@@ -51,8 +51,13 @@ SH
     neubox list --history                  加入最近 2 小时的结束记录
     neubox list --sandboxes                只查看沙盒
     neubox tasks                           list 的别名
+    neubox tasks -u USER --status running -k 10 --no-command
+                                           按用户、状态和条数筛选，隐藏命令
+    neubox tasks --command REGEX           按命令正则筛选
+    neubox --json tasks --task-id ID --health
+                                           查看任务结果与日志末尾 1500 字节
     neubox check                           检查 Worker 连接与版本
-    neubox wait <task_id>                  跟踪任务日志和结束状态
+    neubox wait <task_id> [<task_id> ...]  跟踪任务日志和结束状态
     neubox result <task_id>                查看任务结果与日志
     neubox cancel <id> [--kind task|acquire] 取消任务或申请
     neubox docker restart <container>     在当前沙盒中重启运行中容器；会中断原程序
@@ -90,9 +95,16 @@ func (a *app) printVerboseHelp() {
     list 默认显示活跃条目；--history 加入最近 2 小时结束的记录，
     --since 4h 指定时间窗，--all 显示 Worker 返回的全部最近记录。
     list --sandboxes 只显示沙盒。tasks 与 list 相同。
+    --task-id（别名 --hash）可重复指定；--status、--user（-u）和
+    --command REGEX 用于筛选，--topk（-k）限制筛选后的条数。
+    显式 --status 也会纳入时间窗内的终态记录；--no-command 只隐藏输出，
+    筛选始终按完整命令进行。--health 只查询任务，不会把 acquire 会话
+    当成任务 ID 请求 /tasks/<id>。
 
 任务结束与日志:
     submit 返回成功表示进入队列，使用 wait 跟踪日志或 result 查询结果。
+    多个任务 ID 或 --json 时，wait 在状态、结果或日志末尾变化时输出快照；
+    全部 completed 且退出码为 0 时退出 0，任一失败退出 1，超时退出 124。
     宿主机任务以入口命令或脚本退出为结束点，随后清理任务沙盒及其容器。
     --script 在提交时保存原文；脚本由 Bash 执行，其他引用文件仍须存在于
     Worker 节点。脚本中的 neubox docker start 负责借卡；后续 docker exec
@@ -120,7 +132,7 @@ submit 选项:
 
 输出与环境:
     --json                  成功响应为 JSON；可位于子命令前或之后
-    wait、submit --wait     持续输出日志，不支持 --json
+    wait、submit --wait     单个任务持续输出日志；多任务或 --json 输出快照
     result --json           任务信息包含 log 字段
     NEU_BOX_URL             Worker 地址，默认 http://127.0.0.1:59075
     NEU_BOX_USER            沙盒与任务使用的用户名

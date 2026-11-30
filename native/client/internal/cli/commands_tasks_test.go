@@ -369,3 +369,61 @@ func TestTasksFiltersBeforeHidingCommand(t *testing.T) {
 		t.Fatalf("command was present: %v", output.Queue)
 	}
 }
+
+// 混合 task + acquire 的队列在 --health 下只能查询任务 ID：acquire 会话没有
+// 结果和日志接口，把它的 ID 发到 /tasks/<id> 会得到 404 而不是健康快照。
+func TestTasksHealthSkipsAcquireEntries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/tasks":
+			writeJSON(t, writer, http.StatusOK, map[string]any{
+				"total_pending": 1,
+				"queue": []map[string]any{
+					{"kind": "task", "id": "task-1", "task_id": "task-1", "user_id": "yuxd",
+						"status": "queued", "command": "echo hi"},
+					{"kind": "acquire", "id": "acq-1", "status": "queued", "user_id": "yuxd"},
+					{"kind": "acquire", "id": "acq-2", "status": "active", "user_id": "bob"},
+				},
+			})
+		case "/tasks/task-1":
+			writeJSON(t, writer, http.StatusOK, map[string]any{
+				"task_id": "task-1", "status": "running", "cpu": 2, "mem": "4G",
+				"devices": []string{"234:0"},
+			})
+		case "/tasks/task-1/log":
+			if tail := request.URL.Query().Get("tail"); tail != "1500" {
+				t.Errorf("log tail = %q, want 1500", tail)
+			}
+			_, _ = io.WriteString(writer, "line\n")
+		case "/sandbox/list":
+			writeJSON(t, writer, http.StatusOK, map[string]any{"sandboxes": []any{}})
+		default:
+			// 关键断言：acquire 的 ID 绝不能出现在这里。
+			t.Errorf("unexpected worker request for %s", request.URL.Path)
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	application, out, errOut := testApplication(server.URL)
+	if code := application.run([]string{"--json", "tasks", "--health"}); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "acq-") {
+		t.Fatalf("health output leaked acquire entries: %s", out.String())
+	}
+	if !strings.Contains(out.String(), `"task_id":"task-1"`) || !strings.Contains(out.String(), `"log_tail":"line\n"`) {
+		t.Fatalf("missing task health snapshot: %s", out.String())
+	}
+
+	// 默认统一视图仍然展示 acquire 和 task 两类条目。
+	out.Reset()
+	if code := application.run([]string{"list"}); code != 0 {
+		t.Fatalf("list exit=%d stderr=%s", code, errOut.String())
+	}
+	for _, expected := range []string{"task-1", "acq-1", "acq-2"} {
+		if !strings.Contains(out.String(), expected) {
+			t.Fatalf("missing %s in unified list: %s", expected, out.String())
+		}
+	}
+}

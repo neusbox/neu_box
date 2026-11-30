@@ -52,14 +52,11 @@ func (a *app) runWait(args []string) int {
 			return code
 		}
 		if response.Status != lastStatus {
-<<<<<<< HEAD:native/client/internal/cli/commands_wait.go
+			// 状态变化按 PR 的两列表格输出，任务号用当前这一轮解析出的 taskID。
 			printFields(a.errOut,
-				outputField{"task", options.taskID},
+				outputField{"task", taskID},
 				outputField{"state", response.Status},
 			)
-=======
-			fmt.Fprintf(a.errOut, "[neubox] task %s status: %s\n", taskID, response.Status)
->>>>>>> origin/main:client/neubox/internal/cli/commands_wait.go
 			lastStatus = response.Status
 		}
 

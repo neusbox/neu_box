@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/neusbox/neu_box/client/neubox/internal/api"
+	"github.com/neusbox/neu_box/native/client/internal/api"
 )
 
 type taskHealth struct {

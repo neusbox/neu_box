@@ -27,8 +27,13 @@ neubox list --history          加入近 2h 的结束记录
 neubox list --since 4h         自定义结束记录时间窗
 neubox list --sandboxes        只查看沙盒
 neubox tasks                   list 的别名
+neubox tasks -u USER --status running -k 10 --no-command
+                               按用户、状态和条数筛选；隐藏命令输出
+neubox tasks --command REGEX   按命令正则筛选
+neubox --json tasks --task-id ID --health
+                               任务结果与日志末尾 1500 字节
 neubox {result|log} TASK_ID    结果快照 / 完整日志
-neubox wait TASK_ID            增量跟踪日志并等待任务结束
+neubox wait TASK_ID [ID...]    增量跟踪日志并等待任务结束
 neubox check                   检查 worker 可达性与 API 版本兼容性
 neubox [--json] version
 neubox help [docker]           查看命令用法与容器生命周期说明
@@ -150,21 +155,36 @@ Worker 查询失败显示 `unknown`。设备列表是授权记录，不代表驱
 ## 任务日志
 
 `list` 默认显示所有用户的活跃任务、申请和沙盒；`tasks` 是同义命令。
-排队条目的 `position` 同时给出优先级和该优先级内的排位。
+排队条目的 `position` 同时给出优先级和该优先级内的排位；排队中的任务或申请
+还显示请求的设备（`requested 234:0, 234:3` / `requested 8`）。
 `--history` 加入近 2h 的结束记录，`--since 4h` 可自定义时间窗，
 `--all` 显示 Worker 返回的全部最近记录，`--sandboxes` 只显示沙盒。
+
+`--task-id`（别名 `--hash`）可重复指定。`--status`、`--user`（`-u`）和
+`--command REGEX` 用于筛选，`--topk`（`-k`）限制筛选后的条数；显式
+`--status` 也会纳入时间窗内的终态记录。`--no-command` 在文本和 JSON 列表中
+隐藏任务命令，筛选始终按完整命令进行。`--health` 显示任务结果和日志末尾
+1500 字节，只查询任务条目 —— acquire 会话没有结果和日志接口，不会被当作
+任务 ID 请求 `/tasks/<id>`。
 
 `result` 返回调用时的状态与完整日志快照。长任务应使用：
 
 ```bash
 neubox wait TASK_ID
 neubox wait TASK_ID --interval 5s --timeout 2h
+neubox wait TASK_ID OTHER_TASK_ID
+neubox --json wait TASK_ID OTHER_TASK_ID --timeout 10m
 ```
 
 `wait` 使用日志接口的字节 offset 只读取新增部分，同时轮询任务状态；进入终态后
 再拉取一次剩余日志。日志写到 stdout，状态变化写到 stderr，任务 `completed`
 退出 0，`failed` 退出 1，`cancelled` 退出 130。中断或本地超时只停止跟踪，
 不会取消远端任务。
+
+指定多个任务 ID 或使用 `--json` 时，`wait` 会在状态、结果或日志末尾 1500 字节
+变化时输出快照。JSON 模式每次输出一行 JSON 数组。全部任务退出码为 0 时退出 0，
+任一任务失败时退出 1，监控超时退出 124。轮询间隔默认为 2 秒，`--timeout 0`
+表示不限时。
 
 `submit` 默认返回任务 ID；`submit --wait` 会在提交后直接执行同样的增量跟踪。
 Host 任务会从提交时的工作目录启动，不会自动复制提交终端的所有环境变量；
