@@ -36,7 +36,6 @@ dependencies = [
 
 [project.scripts]
 neuboxd = "neu_box.app:main"
-neuboxctl = "neu_box.ctl:main"
 
 [dependency-groups]
 dev = [

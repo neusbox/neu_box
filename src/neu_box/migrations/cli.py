@@ -109,7 +109,7 @@ def run_database_command(
                 raise RuntimeError(f"无法检查 {service} 状态: {exc}") from exc
             if active:
                 raise RuntimeError(
-                    f"{service} 仍在运行，请先执行 neuboxctl pause"
+                    f"{service} 仍在运行，请先执行 neubox node pause"
                 )
         raw_dir = args.output_dir or os.getenv("NEU_BOX_BACKUP_DIR", "").strip()
         backup_dir = (

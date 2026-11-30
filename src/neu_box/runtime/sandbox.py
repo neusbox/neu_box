@@ -1469,7 +1469,7 @@ class SbxManager:
     def retire_containers_on_startup(self) -> int:
         """启动时把**还活着的**登记容器停掉、撤绑定（容器不删）。
 
-        崩溃重启（systemd 拉起）和正常升级（``neuboxctl pause`` → ``setup``）
+        崩溃重启（systemd 拉起）和正常升级（``neubox node pause`` → ``node setup``）
         是两条路：只有升级会先把沙盒和容器排空。崩溃重启之后容器和 acquire
         沙盒都还活着，而跨崩溃续授权不闭环：
 

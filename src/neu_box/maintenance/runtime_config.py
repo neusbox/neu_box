@@ -8,7 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from neu_box.maintenance.paths import CTL_BIN, HOOK_BIN, RUNTIME_BIN
+from neu_box.maintenance.paths import NEUBOX_BIN, HOOK_BIN, RUNTIME_BIN
 
 _VERSION = "1"
 _DEFAULT_HOOK = str(HOOK_BIN)
@@ -32,7 +32,7 @@ _KEYS = (
     "NEU_BOX_CAP_GUARD",
 )
 _HEADER = (
-    "# Neu Box Runtime configuration (managed by neuboxctl setup)\n"
+    "# Neu Box Runtime configuration (managed by neubox node setup)\n"
     "# Custom values and comments are preserved when setup runs again.\n"
 )
 
@@ -225,7 +225,7 @@ def ensure_runtime_config(
         if not discovered and not existing_runc and real_runc is None:
             raise RuntimeError(
                 "已安装 Docker，但找不到 runc；请用 "
-                f"sudo {CTL_BIN} setup --real-runc /真实/runc/路径"
+                f"sudo {NEUBOX_BIN} node setup --real-runc /真实/runc/路径"
             )
         _binary(effective_runc, "真实 runc", wrapper)
         _binary(effective_hook, "OCI hook")

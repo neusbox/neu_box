@@ -1,8 +1,13 @@
 """Neu Box Worker daemon application factory and command-line entry point.
 
-This module is daemon-only.  Management operations (``setup``/``pause``/
-``resume``/``db``/``sandbox``/``test``) live in :mod:`neu_box.ctl` and are exposed
-through the separate ``neuboxctl`` executable.
+As a systemd service the daemon only runs ``serve``.  Local maintenance
+(``setup``/``pause``/``resume``/``db``/``sandbox``/``test``) is reachable through
+one hidden, single-shot mode that ``neubox node ...`` calls on this machine:
+
+    neuboxd [--config CFG] __node_maintenance__ <action> [args...]
+
+That mode never starts the background service and exposes no remote
+administrative API; the implementation lives in :mod:`neu_box.node_maintenance`.
 """
 
 from __future__ import annotations
@@ -28,6 +33,10 @@ from neu_box.storage import (
 
 
 logger = logging.getLogger("neuboxd")
+
+# ``neubox node ...`` 调用的隐藏维护模式标记。它不是 daemon 的公开子命令：
+# 必须显式作为第一个位置参数出现，且不属于 argparse 的 command 选项。
+MAINTENANCE_TOKEN = "__node_maintenance__"
 
 
 def create_app() -> flask.Flask:
@@ -85,7 +94,15 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if MAINTENANCE_TOKEN in raw_argv:
+        from neu_box.node_maintenance import main as maintenance_main
+
+        index = raw_argv.index(MAINTENANCE_TOKEN)
+        forwarded = raw_argv[:index] + raw_argv[index + 1:]
+        return maintenance_main(forwarded)
+
+    args = _parser().parse_args(raw_argv)
     try:
         load_role_environment("worker", args.config)
         configure_logging("neuboxd")
@@ -102,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         # setup's health check explicitly resumes it.
         if pause_marker().exists():
             queue.set_paused(True)
-            logger.warning("检测到维护标记，Worker 保持暂停等待 neuboxctl setup")
+            logger.warning("检测到维护标记，Worker 保持暂停等待 neubox node setup")
         queue.start()
         sbx.reaper.start()
         listen = env_text("NEU_BOX_LISTEN", "0.0.0.0")

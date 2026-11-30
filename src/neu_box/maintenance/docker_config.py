@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from neu_box.maintenance.runtime_config import _discover_binary
-from neu_box.maintenance.paths import CTL_BIN, RUNTIME_BIN
+from neu_box.maintenance.paths import NEUBOX_BIN, RUNTIME_BIN
 
 
 DAEMON_CONFIG = Path("/etc/docker/daemon.json")
@@ -161,7 +161,7 @@ def verify_docker_ready(path: Path = DAEMON_CONFIG) -> None:
         raise RuntimeError(
             "Docker 尚未加载 neu-box-runtime；先执行 sudo systemctl restart docker，"
             "确认 docker info --format '{{.DefaultRuntime}}'，然后再执行 "
-            f"sudo {CTL_BIN} resume"
+            f"sudo {NEUBOX_BIN} node resume"
         )
 
 
@@ -186,7 +186,7 @@ def activate_docker_config(plan: DockerConfig | None, *, restart: bool | None = 
             "Docker 尚未加载 neu-box-runtime；Worker 保持暂停。完成维护后执行：\n"
             "  sudo systemctl restart docker\n"
             "  docker info --format '{{.DefaultRuntime}}'\n"
-            f"  sudo {CTL_BIN} resume",
+            f"  sudo {NEUBOX_BIN} node resume",
             flush=True,
         )
         return False

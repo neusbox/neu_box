@@ -80,7 +80,7 @@ def pause(port: int, timeout: int, config: Path | None) -> None:
         if remaining <= 0:
             raise TimeoutError(
                 "等待维护超时，Worker 保持暂停，尚未停止服务或清理资源。"
-                "请重试 neuboxctl pause，或重启服务后执行 neuboxctl resume。"
+                "请重试 neubox node pause，或重启服务后执行 neubox node resume。"
                 f"当前状态：{json.dumps(status, ensure_ascii=False)}"
             )
         status = request_worker(port, "/maintenance", timeout=min(5, remaining))['maintenance']

@@ -7,7 +7,7 @@ import time
 import urllib.error
 from pathlib import Path
 
-from neu_box import __version__
+from neu_box import API_VERSION, __version__
 from neu_box.config import RUNTIME_CONFIG_PATH, env_int
 from neu_box.migrations.engine import check_database, migrate_database
 from neu_box.storage import (
@@ -48,7 +48,7 @@ def setup(
 ) -> bool:
     require_root()
     if subprocess.run(["systemctl", "is-active", "--quiet", SERVICE]).returncode == 0:
-        raise RuntimeError("Worker 正在运行。请先执行 neuboxctl pause")
+        raise RuntimeError("Worker 正在运行。请先执行 neubox node pause")
 
     migrate_config(config)
     # Legacy env files used ``port``. Resolve the port after that key has
@@ -81,9 +81,12 @@ def setup(
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "--now", SERVICE], check=True)
     print("Worker 正在启动，等待健康检查。", flush=True)
+    # 健康检查只校验真实兼容性信号：角色、API 版本与库内容器 schema。业务
+    # 版本字符串（__version__）只是展示信息 —— 组件版本不同不得阻止启动或
+    # 恢复调度。
     expected_health = {
         'status': 'ok', 'role': 'worker',
-        'version': __version__, 'schema_version': status.current,
+        'api_version': API_VERSION, 'schema_version': status.current,
     }
     deadline = time.monotonic() + timeout
     while True:
@@ -98,8 +101,16 @@ def setup(
         except (urllib.error.URLError, TimeoutError):
             time.sleep(min(1, max(0, deadline - time.monotonic())))
             continue
-        if any(health.get(key) != value for key, value in expected_health.items()):
-            raise RuntimeError(f"Worker 健康检查未通过，调度保持暂停：{health}")
+        mismatched = [
+            f"{key}={health.get(key)!r}（期望 {value!r}）"
+            for key, value in expected_health.items()
+            if health.get(key) != value
+        ]
+        if mismatched:
+            raise RuntimeError(
+                "Worker 健康检查未通过，调度保持暂停："
+                + ", ".join(mismatched)
+            )
         break
     if not activate_docker_config(docker, restart=restart_docker):
         return False
