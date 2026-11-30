@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/neusbox/neu_box/native/client/internal/api"
+	"github.com/neu-box/NeuBox/native/client/internal/api"
 )
 
 func testApplication(serverURL string) (*app, *bytes.Buffer, *bytes.Buffer) {

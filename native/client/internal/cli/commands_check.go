@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/neusbox/neu_box/native/client/internal/api"
+	"github.com/neu-box/NeuBox/native/client/internal/api"
 )
 
 // requiredAPIVersion 是本客户端要求的最低 worker API 版本。

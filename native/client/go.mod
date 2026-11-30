@@ -1,3 +1,3 @@
-module github.com/neusbox/neu_box/native/client
+module github.com/neu-box/NeuBox/native/client
 
 go 1.18

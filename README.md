@@ -12,7 +12,7 @@
   <img alt="Platform" src="https://img.shields.io/badge/platform-Linux-2d333b">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab">
   <img alt="Worker API" src="https://img.shields.io/badge/Worker%20API-v2-50d1b2">
-  <a href="https://github.com/neusbox/neu_box/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/neusbox/neu_box?display_name=tag&sort=semver"></a>
+  <a href="https://github.com/neu-box/NeuBox/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/neu-box/NeuBox?display_name=tag&sort=semver"></a>
 </p>
 
 Neu Box 为 GPU、NPU 等异构设备节点提供统一的资源入口。它将设备分配、
@@ -49,8 +49,8 @@ Neu Box 由本仓库和 WebUI 仓库组成：
 
 | 仓库 | 职责 | 部署方式 |
 |---|---|---|
-| **[neu_box](https://github.com/neusbox/neu_box)** | Worker、设备沙盒、`neubox` 客户端、OCI runtime 与聚合测试 | 单个 `neuboxd` RPM |
-| **[neu_box_webui](https://github.com/neusbox/neu_box_webui)** | 节点池、任务转发、实验记录与 Web 界面 | Python 3.11+ 源码运行 |
+| **[NeuBox](https://github.com/neu-box/NeuBox)** | Worker、设备沙盒、`neubox` 客户端、OCI runtime 与聚合测试 | 单个 `neuboxd` RPM |
+| **[NeuOps](https://github.com/neu-box/NeuOps)** | 节点池、任务转发、实验记录与 Web 界面 | Python 3.11+ 源码运行 |
 
 本仓库通过 `thirds/webui` submodule 固定已验证的 WebUI 提交。
 
@@ -68,7 +68,7 @@ Neu Box 由本仓库和 WebUI 仓库组成：
 
 ### 安装节点组件
 
-从 [GitHub Releases](https://github.com/neusbox/neu_box/releases) 下载与目标机器
+从 [GitHub Releases](https://github.com/neu-box/NeuBox/releases) 下载与目标机器
 架构匹配的 `neuboxd` RPM 包含 Worker、client 和 runtime：
 
 ```bash
@@ -239,8 +239,8 @@ Worker、客户端与 RPM 的展示版本可以不同。部署前用 `neubox che
 ## 开发与测试
 
 ```bash
-git clone --recurse-submodules https://github.com/neusbox/neu_box.git
-cd neu_box
+git clone --recurse-submodules https://github.com/neu-box/NeuBox.git
+cd NeuBox
 
 uv sync --frozen --all-groups
 
@@ -306,7 +306,7 @@ thirds/webui/         WebUI submodule
 
 ## 参与项目
 
-问题与功能建议请提交到 [GitHub Issues](https://github.com/neusbox/neu_box/issues)。
+问题与功能建议请提交到 [GitHub Issues](https://github.com/neu-box/NeuBox/issues)。
 提交代码前请同步更新相关 API 或部署文档。
 
 ## License

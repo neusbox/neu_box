@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/neusbox/neu_box/native/client/internal/api"
+	"github.com/neu-box/NeuBox/native/client/internal/api"
 )
 
 type commandTarget struct {

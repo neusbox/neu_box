@@ -1,3 +1,3 @@
-module github.com/neusbox/neu_box/native/runtime
+module github.com/neu-box/NeuBox/native/runtime
 
 go 1.21.4

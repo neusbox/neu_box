@@ -61,7 +61,7 @@ def _build_client(build_dir: Path, version: str) -> Path:
         "GOTOOLCHAIN": "local",
         "GOCACHE": str(build_dir / "go-cache"),
     })
-    symbol = "github.com/neusbox/neu_box/native/client/internal/cli.version"
+    symbol = "github.com/neu-box/NeuBox/native/client/internal/cli.version"
     _run([
         go, "build", "-trimpath", "-buildvcs=false", "-tags=netgo,osusergo",
         "-ldflags", f"-s -w -X {symbol}={version}",

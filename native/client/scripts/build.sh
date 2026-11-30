@@ -38,7 +38,7 @@ fi
 
 ARCH="${GOARCH:-$("$GO_BIN" env GOARCH)}"
 # version 变量住在 internal/cli，-X 必须给完整 import 路径。
-VERSION_SYMBOL=github.com/neusbox/neu_box/native/client/internal/cli.version
+VERSION_SYMBOL=github.com/neu-box/NeuBox/native/client/internal/cli.version
 
 CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOTOOLCHAIN=local \
     "$GO_BIN" build -trimpath -buildvcs=false -tags=netgo,osusergo \

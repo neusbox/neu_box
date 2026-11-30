@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/neusbox/neu_box/native/client/internal/api"
+	"github.com/neu-box/NeuBox/native/client/internal/api"
 )
 
 // fakeNode 搭一个"本机"：临时目录里的 daemon、可脚本化的命令回放。

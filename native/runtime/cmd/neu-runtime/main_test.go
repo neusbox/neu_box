@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/neusbox/neu_box/native/runtime/internal/config"
+	"github.com/neu-box/NeuBox/native/runtime/internal/config"
 )
 
 // childModeEnv 让测试二进制把自己当成 neu-box-runtime 跑起来。

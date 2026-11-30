@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/neusbox/neu_box/native/client/internal/cli"
+	"github.com/neu-box/NeuBox/native/client/internal/cli"
 )
 
 func main() {

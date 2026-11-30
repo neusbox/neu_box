@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/neusbox/neu_box/native/client/internal/api"
+	"github.com/neu-box/NeuBox/native/client/internal/api"
 )
 
 // runCancel 是 `neubox cancel <id> [--kind task|acquire]`：统一取消入口。

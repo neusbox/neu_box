@@ -6,7 +6,7 @@ Version:        %{neu_box_version}
 Release:        %{neu_box_release}
 Summary:        Neu Box Worker, client, and OCI runtime
 License:        MIT
-URL:            https://github.com/neusbox/neu_box
+URL:            https://github.com/neu-box/NeuBox
 Source0:        %{name}-%{version}-%{release}.tar.gz
 
 ExclusiveArch:  x86_64 aarch64

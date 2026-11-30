@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/neusbox/neu_box/native/client/internal/api"
+	"github.com/neu-box/NeuBox/native/client/internal/api"
 )
 
 // 这些用例覆盖 `neubox node update` 的编排与失败语义。本机组件、rpm 数据库和

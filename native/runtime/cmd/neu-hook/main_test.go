@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/neusbox/neu_box/native/runtime/internal/config"
+	"github.com/neu-box/NeuBox/native/runtime/internal/config"
 )
 
 func testConfig(workerURL string) config.Config {

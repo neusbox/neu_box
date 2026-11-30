@@ -1,3 +1,3 @@
 [submodule "webui"]
 	path = thirds/webui
-	url = https://github.com/neusbox/neu_box_webui.git
+	url = https://github.com/neu-box/NeuOps.git
