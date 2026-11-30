@@ -1,7 +1,7 @@
 """实机验收（第 3 层）的共享支撑。
 
 这一层跑在装了 worker RPM 的部署机上：真 Worker 进程、真设备、真容器，
-通过 ``neuboxctl test`` 调起。它**不是**开发机上的便利测试 ——
+通过 ``neubox node test`` 调起。它**不是**开发机上的便利测试 ——
 缺任何前置条件都直接失败并把缺什么写清楚，没有 skip。
 
 模块内容：
@@ -39,10 +39,39 @@ DEFAULT_URL = "http://127.0.0.1:59075"
 DEFAULT_CONFIG = "/etc/neu-box/worker.env"
 DEFAULT_MANIFEST = "/usr/share/neu-box/manifest.json"
 DEFAULT_SERVICE = "neuboxd.service"
-# 起服走私有管理入口；RPM 不向 PATH 安装管理命令。
-DEFAULT_CTL = "/usr/libexec/neu-box/bin/neuboxctl"
+# 起服/停服/数据库都走唯一的用户入口 `neubox node ...`（只管理本机）。
+# 兼容旧命令行参数名，值改成 neubox 的安装路径。
+DEFAULT_NEUBOX = "/usr/local/bin/neubox"
 DEFAULT_DEVICE_FILTER = "davinci[0-9]+"
 DEFAULT_REAPER_INTERVAL = 30.0
+
+
+def missing_neubox_commands(path: str) -> list[str]:
+    """用 ``help verbose`` 里真实列出的命令判断客户端能力。
+
+    不比对版本号：缺哪个子命令就返回哪个，交给用例决定怎么报错。
+    """
+    try:
+        result = subprocess.run(
+            [path, "help", "verbose"], capture_output=True, text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ["help verbose"]
+    if result.returncode != 0:
+        return ["help verbose"]
+    help_text = f"{result.stdout}\n{result.stderr}"
+    required = (
+        ("acquire", "neubox acquire"),
+        ("shell", "neubox shell"),
+        ("submit", "neubox submit"),
+        ("cancel", "neubox cancel"),
+        ("docker status", "docker status"),
+        ("docker restart", "docker restart"),
+        ("docker start", "docker start"),
+    )
+    return [label for marker, label in required if marker not in help_text]
+
 
 # 单个 HTTP 请求的上限；任务与 Reaper 的等待用各自的 deadline 控制。
 HTTP_TIMEOUT = 30.0
@@ -289,7 +318,7 @@ class Deployment:
         config: str = DEFAULT_CONFIG,
         manifest: str = DEFAULT_MANIFEST,
         service: str = DEFAULT_SERVICE,
-        ctl: str = DEFAULT_CTL,
+        neubox: str = DEFAULT_NEUBOX,
         task_timeout: float = TASK_TIMEOUT,
         reaper_timeout: float = REAPER_TIMEOUT,
         poll: float = POLL_INTERVAL,
@@ -301,9 +330,9 @@ class Deployment:
         self.manifest_path = manifest
         self.service = service
         # 服务停/起用的可执行文件：停服只需 systemctl（读 MainPID），起服要
-        # `neuboxctl setup`。注意 setup/pause 内部的单元名是产品硬编码的
+        # `neubox node setup`。注意 setup/pause 内部的单元名是产品硬编码的
         # `neuboxd.service`，--deployment-service 改的是本套件的观察对象。
-        self.ctl_binary = ctl
+        self.neubox_binary = neubox
         self.task_timeout = float(task_timeout)
         self.reaper_timeout = float(reaper_timeout)
         self.poll = float(poll)
@@ -871,7 +900,7 @@ class Deployment:
         申请成功之后用例里任何一条断言失败、任何一次超时、乃至 Ctrl-C，都会走
         到 ``finally``。这很要紧：残留的 acquire 沙盒**不会**被收尸器兜底
         （cgroup 里还住着借出去的终端，按设计就该保留），它会一直占着卡，后面
-        每一条要空闲卡的用例都跟着失败，最后把 ``neuboxctl pause`` 也堵死。
+        每一条要空闲卡的用例都跟着失败，最后把 ``neubox node pause`` 也堵死。
         """
         sandbox = self.acquire_sandbox(payload, timeout=timeout)
         name = sandbox.get("sandbox_name") or ""
@@ -1217,22 +1246,30 @@ class Deployment:
     # 所以这一层不能再用 systemctl 停服务。两种动作各有对应的做法：
     #
     #   * 停：取 MainPID 直接发 SIGTERM —— pause 在排空、备份、cleanup 之后
-    #     做的也是这一件事。**不能改用 ``neuboxctl pause``**：它先等
+    #     做的也是这一件事。**不能改用 ``neubox node pause``**：它先等
     #     ``quiet=true``（运行任务结束、沙盒全部回收），而下面对应的用例恰恰
     #     要在"有任务在跑 / 有沙盒和容器登记"的时候把 Worker 停掉，走 pause
     #     只会一直等到超时。
-    #   * 起：走被认可的启动路径 ``neuboxctl setup``（迁移 + 检查数据库、
+    #   * 起：走被认可的启动路径 ``neubox node setup``（迁移 + 检查数据库、
     #     以暂停状态拉起、等 /healthz 通过、恢复调度并清掉 ``.paused`` 标记）。
     #     直接 ``systemctl start`` 虽然不被 RefuseManualStop 拦，但它绕过了
     #     迁移和健康检查，而且遇到遗留的 ``.paused`` 标记会让 Worker 以暂停态
     #     起来 —— 验收要验的是产品文档里那条启动路径。
+
+    def run_neubox(self, *args: str, timeout: float = 60.0) -> subprocess.CompletedProcess:
+        """跑一条普通的 neubox 客户端命令（不带 node 前缀）。"""
+        return subprocess.run(
+            [self.neubox_binary, *args],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            timeout=timeout,
+        )
 
     def require_service_control(self) -> None:
         """停/起类用例的前置：root + systemd + 管理 CLI。"""
         if os.geteuid() != 0:
             pytest.fail(
                 "停/起 Worker 需要 root：请用 sudo 运行验收"
-                "（给 MainPID 发 SIGTERM 和 neuboxctl setup 都按 root 设计）",
+                "（给 MainPID 发 SIGTERM 和 neubox node setup 都按 root 设计）",
                 pytrace=False,
             )
         if shutil.which("systemctl") is None:
@@ -1240,11 +1277,11 @@ class Deployment:
                 "找不到 systemctl，无法停/起 Worker；本层验收必须在 systemd 部署机上跑",
                 pytrace=False,
             )
-        if not os.access(self.ctl_binary, os.X_OK):
+        if not os.access(self.neubox_binary, os.X_OK):
             pytest.fail(
-                f"前置缺失：找不到可执行的 neuboxctl {self.ctl_binary!r}；"
-                f"起服走 `neuboxctl setup`，该文件由 neuboxd RPM 装在 "
-                f"{DEFAULT_CTL}。路径不同时用 --deployment-ctl 指定",
+                f"前置缺失：找不到可执行的 neubox {self.neubox_binary!r}；"
+                f"起服走 `neubox node setup`，该文件由 neuboxd RPM 装在 "
+                f"{DEFAULT_NEUBOX}。路径不同时用 --deployment-neubox 指定",
                 pytrace=False,
             )
 
@@ -1306,10 +1343,10 @@ class Deployment:
         self.wait_process_gone(pid, timeout=timeout)
         self.wait_worker_down(timeout=20.0)
 
-    def run_ctl(self, *args: str, timeout: float = 180.0) -> subprocess.CompletedProcess:
-        """调用公开管理 CLI；失败时直接 pytest.fail，成功后返回结果。"""
+    def run_node(self, *args: str, timeout: float = 180.0) -> subprocess.CompletedProcess:
+        """调用 `neubox node ...`；失败时直接 pytest.fail，成功后返回结果。"""
         self.require_service_control()
-        argv = [self.ctl_binary, "--config", self.config_path, *args]
+        argv = [self.neubox_binary, "node", *args, "--config", self.config_path]
         try:
             result = subprocess.run(
                 argv,
@@ -1334,15 +1371,15 @@ class Deployment:
         return result
 
     def start_worker(self, timeout: float = 90.0) -> None:
-        """起 Worker：调用公开的 ``neuboxctl setup``。
+        """起 Worker：调用公开的 ``neubox node setup``。
 
-        ``neuboxctl`` 允许用 ``--config`` 覆盖配置文件，所以验收仍然可以遵守
-        ``--deployment-config``，而不需要绕过管理 CLI 去调 daemon。
+        ``neubox node`` 允许用 ``--config`` 覆盖配置文件，所以验收仍然可以遵守
+        ``--deployment-config``，而不需要绕过管理入口去调 daemon。
         """
         self.require_service_control()
         argv = [
-            self.ctl_binary, "--config", self.config_path, "setup",
-            "--timeout", str(int(timeout)),
+            self.neubox_binary, "node", "setup",
+            "--timeout", str(int(timeout)), "--config", self.config_path,
         ]
         try:
             result = subprocess.run(

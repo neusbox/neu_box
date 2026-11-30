@@ -599,14 +599,20 @@ DB/cgroup/native state 残留沙盒；pending 任务不参与该判断。查询�
 `quiet` 保持 `false`。全局 BPF 程序及 pins 不参与 `quiet` 判断，升级前仍需清理。
 
 暂停标记持久化在数据库路径加 `.paused` 的文件中，Worker 重启后仍保持暂停，
-resume 删除该标记并恢复调度。直接以 root 调用 `neuboxctl sandbox create`
+resume 删除该标记并恢复调度。直接以 root 调用 `neubox node sandbox create`
 属于管理操作，不经过 Worker 的 pause 闸门。
 
-安装后的 `neuboxctl pause` 在调用暂停接口后，还会等待 `quiet=true`、备份数据库
-及配置、执行 BPF cleanup，全部成功后才停服，供 RPM 升级使用。等待超时、备份或 cleanup
+安装后的 `neubox node pause` 在调用暂停接口后，还会等待 `quiet=true`、备份数据库
+及配置、执行 BPF cleanup，全部成功后才停服，供 RPM 升级使用。这些动作由本机
+`neubox node` 驱动；`/maintenance` 接口本身只是 Worker 上的暂停开关，不是远程
+管理员入口。等待超时、备份或 cleanup
 失败时，Worker 保持在线且暂停。该命令默认无限等待，可用 `--timeout <秒>` 限时，
-不自动杀任务。完成后用 `neuboxctl setup` 启动新版 Worker；setup 在健康检查
-通过后调用 resume。`neuboxctl resume` 本身不启动服务。
+不自动杀任务。完成后用 `neubox node setup` 启动新版 Worker；setup 在健康检查
+通过后调用 resume。健康检查比对 `status`、`role`、`api_version` 与 schema 版本，
+业务版本字符串不同不影响通过。`neubox node resume` 本身不启动服务。
+
+日常升级不需要逐条执行这些命令：`neubox node update <package.rpm>` 会按
+暂停 → 安装或重装 → 新程序 setup + 健康检查 的顺序完成。
 
 ## 终端沙盒 API
 

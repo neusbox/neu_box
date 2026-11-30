@@ -104,20 +104,25 @@ def upgrade(conn):
    或自动接管；
 3. 更新 CRUD 代码；
 4. 为新迁移补测试，至少覆盖新库和上一版本数据库升级，并验证数据保留；
-5. 提升项目版本，构建新 RPM；
+5. 构建新 RPM（业务版本号是低频信息，可不改；构建会为 RPM Release 自动生成
+   UTC 构建标识）；
 6. 不再修改已经进入 RPM 的旧迁移。
 
 本地手动检查：
 
 ```bash
-/usr/libexec/neu-box/bin/neuboxctl --config /path/to/worker.env db status
-/usr/libexec/neu-box/bin/neuboxctl --config /path/to/worker.env db migrate
-/usr/libexec/neu-box/bin/neuboxctl --config /path/to/worker.env db check
-/usr/libexec/neu-box/bin/neuboxctl --config /path/to/worker.env db backup \
+neubox node --config /path/to/worker.env db status
+neubox node --config /path/to/worker.env db migrate
+neubox node --config /path/to/worker.env db check
+neubox node --config /path/to/worker.env db backup \
   --output-dir /path/to/backups
 ```
 
 `serve` 只接受 `state=current` 且所需表、字段、索引完整的数据库。它不会为了“先启动起来”自动修表。
+
+`db` 是 `neubox node` 的子命令，默认读 `/etc/neu-box/worker.env`，只作用于本机。
+`node setup` 的健康校验比对 `api_version` 与 schema 版本，不比对业务版本字符串，
+所以 Worker 与 RPM 的展示版本不同不影响数据库割接。
 
 ## 首次 baseline
 
@@ -135,7 +140,7 @@ def upgrade(conn):
 
 普通 RPM 升级的顺序是：停止上游派发并排空 Worker、停止服务、创建 SQLite 一致
 备份、清理空闲的旧 BPF 状态、安装新 RPM、显式执行 `db migrate` 和 `db check`、
-执行 `neuboxctl sandbox list`、启动服务、健康检查。
+执行 `neubox node sandbox list`、启动服务、健康检查。
 首个 RPM 的一次性交割脚本还会先在备份副本上试迁移，再迁移正式数据库。
 
 RPM 不提供数据库自动降级，也不在 scriptlet 中恢复业务数据。迁移或健康检查失败

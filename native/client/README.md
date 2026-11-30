@@ -1,8 +1,12 @@
 # Neu Box CLI (neubox)
 
 Neu Box 的终端沙盒隔离 / 命令任务提交客户端。Go 单文件静态二进制，
-**直连 Worker**（不经过 WebUI）。与 Worker 和 OCI runtime 同仓、同版本号，
-由同一个 RPM 交付。
+**直连 Worker**（不经过 WebUI）。与 Worker 和 OCI runtime 同仓，由同一个 RPM
+交付：RPM 装出的用户程序只有 `neuboxd` 和 `neubox` 两个。
+
+`neubox` 有两大类用途：面向 Worker 的日常操作（`submit`/`list`/`wait`/`status`/
+`check`/`docker` 等，走 `NEU_BOX_URL`），以及只作用于**本机**的 `neubox node ...`
+维护命令（见下文）。客户端也能独立安装，用于远程节点上不装 Worker 的操作。
 
 ## 命令
 
@@ -35,9 +39,68 @@ neubox --json tasks --task-id ID --health
 neubox {result|log} TASK_ID    结果快照 / 完整日志
 neubox wait TASK_ID [ID...]    增量跟踪日志并等待任务结束
 neubox check                   检查 worker 可达性与 API 版本兼容性
-neubox [--json] version
-neubox help [docker]           查看命令用法与容器生命周期说明
+neubox node <action>           本机节点维护（只管理这台机器）
+neubox [--json] version        展示版本 + api_version + capabilities
+neubox help [node]             查看命令用法与容器生命周期说明
 ```
+
+## 本机节点维护：`neubox node`
+
+`node` 下的所有动作都只作用于运行命令的这台机器：它们**不读** `NEU_BOX_URL`，
+`node status` 的健康检查只连本机 `worker.env` 里 `NEU_BOX_PORT` 对应的 loopback
+地址。需要 root 的动作请自己加 `sudo`；客户端**不会**自动提权，缺少节点组件或
+权限时直接报清楚错误。
+
+目前只有 `node status` 支持 `--json`。其他 `node` 动作的输出来自子进程，没有
+机器可读协议，因此带 `--json` 时会明确拒绝（退出码 2），不会输出看似 JSON 的
+半成品。
+
+```
+neubox node status                  组件路径、服务状态、维护模式、健康摘要
+neubox node setup [--timeout N]     配置 runtime 与 Docker、迁移数据库、启动 Worker
+neubox node pause [--timeout N]     排空任务、备份数据、清理设备后停服
+neubox node resume                  恢复仍在运行 Worker 的调度
+neubox node db <status|migrate|check|backup|restore> [选项]
+neubox node sandbox <参数...>        native sandbox 管理命令
+neubox node test [pytest 参数...]   部署后实机验收套件
+neubox node update [--timeout N] [--skip-pause] <package.rpm>
+                                    暂停 → 安装或重装 → setup 并健康检查
+```
+
+`--config PATH` 是全局选项，写在动作前或后都可以（默认
+`/etc/neu-box/worker.env`）；缺值会报用法错误且不执行任何动作。转发保留参数、
+环境、TTY、退出码和信号；用户看到的是 `neubox node ...`，不需要记内部路径。
+
+实现方式：这些动作由 `neuboxd` 随包发布的隐藏维护模式
+（`neuboxd --config CFG __node_maintenance__ <action> ...`）执行。它是一次性短
+进程：不启动后台服务，也不提供远程管理员 API。`neuboxd` 作为 systemd 服务时
+仍然只跑 `serve`。
+
+### 日常升级
+
+```bash
+sudo neubox node update ./neuboxd-latest.<arch>.rpm
+```
+
+`node update` 在客户端里编排。开始前先做**不改状态的预检**（安装包、架构、
+`dnf`/`rpm`、节点组件），任何一项不满足都会在停服之前失败，不会白白停掉 Worker。
+之后顺序固定：
+
+1. 暂停旧 Worker（排空、备份、清理设备、停服）。内嵌维护是否可用由只读探测
+   决定，只有旧版确实不支持时才用旧私有入口；真正的 pause 失败（超时、取消、
+   权限）直接保留退出码，不重试、不回退；
+2. 安装用户指定的本地包 —— 已装的 NVR 与包完全相同时用 `dnf reinstall`，
+   否则用 `dnf install`（不要用通配符，避免一次传入多个包）；
+3. 用 `rpm -q` 确认装上的正是用户给的那个包，包管理器"成功却没换文件"会失败；
+4. 用**新程序**的维护模式 `setup` 并做健康检查。
+
+第 1 步的 Python 维护子进程必须完全退出后才开始第 2 步，否则替换 PyInstaller
+onedir 时旧进程可能延迟加载已被替换的模块。`setup` 若因 Docker 待重启而保持
+暂停，命令以非 0 退出并提示重启 Docker 后执行 `neubox node resume`，不会假报已
+就绪。
+
+首次安装时 `neubox` 还不存在，用 `dnf install` 装 `neuboxd`，再用
+`neubox node setup` 启动。
 
 资源选项可用于 `shell`、`acquire` 和 `submit`：
 
@@ -94,7 +157,7 @@ stderr。
 ## 容器
 
 容器快捷命令使用同仓的 Worker API 和 OCI runtime/hook。部署时要安装
-单个 RPM，再运行 `neuboxctl setup` 配置 Docker 默认 runtime；需要重启 Docker 时
+单个 RPM，再运行 `neubox node setup` 配置 Docker 默认 runtime；需要重启 Docker 时
 按提示选择，步骤见 [部署手册](../../docs/deployment.md)。
 
 容器要拿到设备，**必须带 `sandbox_cgroup` annotation**：Worker 靠它把容器登记到
@@ -118,7 +181,7 @@ docker run --annotation sandbox_cgroup=<沙盒名> --rm -it ubuntu bash
 沙盒名按本进程 PID 反查（`GET /sandbox/status?pid=<自己>`）；查不到直接报错，
 不会退化成"不加 annotation 照样起"。
 
-`neu-box-runtime` 随同一个 `neuboxd` RPM 安装；`neuboxctl setup` 配置 Worker
+`neu-box-runtime` 随同一个 `neuboxd` RPM 安装；`neubox node setup` 配置 Worker
 地址，在 Docker 节点查找真正的 runc，并设置 Docker 的 `default-runtime`。
 
 `run` / `start` / `restart` / `status` 以外的 docker 子命令（build / ps / compose / …）不支持，
@@ -246,8 +309,12 @@ bind mount 里的输出文件会保留。
 
 ## 与 worker 的兼容
 
-客户端与 Worker 同版本号（构建时由 `deploy/build_release.py` 以 ldflags 注入
-`src/neu_box/__init__.py` 的 `__version__`），不再有独立的客户端版本线。
+客户端展示版本由构建时以 ldflags 注入；独立构建
+（`native/client/scripts/build.sh`）不要求存在 Worker 源码树，也不因版本值与
+Worker 不同而拒绝编译：默认取 `git describe`，可用 `NEUBOX_VERSION` 覆盖。
+
+展示版本只用于排错。兼容性以协议与能力为准，`neubox --json version` 同时给出
+`api_version` 与 `capabilities`，自动化应据此判断而不是比较 semver。
 
 `neubox check` 查询 worker `/healthz`：
 

@@ -1,4 +1,4 @@
-"""The combined RPM initializes runtime.env through neuboxctl setup."""
+"""The combined RPM initializes runtime.env through `neubox node setup`."""
 
 import subprocess
 from pathlib import Path
@@ -6,18 +6,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from neu_box import ctl
+from neu_box import node_maintenance
 from neu_box.maintenance import pause, runtime_config, setup
 
 
 def test_pause_interrupt_returns_clean_message(monkeypatch, capsys):
-    monkeypatch.setattr(ctl, 'load_role_environment', lambda *_args: object())
+    monkeypatch.setattr(node_maintenance, 'load_role_environment', lambda *_args: object())
 
     def interrupt(*_args):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(ctl, '_run_control', interrupt)
-    assert ctl.main(['pause']) == 130
+    monkeypatch.setattr(node_maintenance, '_run_control', interrupt)
+    assert node_maintenance.main(['pause']) == 130
     error = capsys.readouterr().err
     assert 'Worker 保持暂停' in error
     assert 'Traceback' not in error
@@ -184,23 +184,23 @@ def test_explicit_real_runc_overrides_existing_custom_path(
 
     assert result.real_runc == str(alternate)
     assert f"NEU_BOX_REAL_RUNC={alternate} # custom\n" in config.read_text(encoding="utf-8")
-    assert ctl._parser().parse_args([
+    assert node_maintenance.parser().parse_args([
         "setup", "--real-runc", str(alternate),
     ]).real_runc == str(alternate)
 
 
 def test_cli_passes_explicit_runc_to_setup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ctl, "load_role_environment", lambda _role, _config: None)
-    monkeypatch.setattr(ctl, "env_int", lambda _name, _default: 59123)
+    monkeypatch.setattr(node_maintenance, "load_role_environment", lambda _role, _config: None)
+    monkeypatch.setattr(node_maintenance, "env_int", lambda _name, _default: 59123)
     calls: list[tuple[int | None, int, Path | None, str | None, bool | None]] = []
     monkeypatch.setattr(
-        ctl, "setup",
+        node_maintenance, "setup",
         lambda port, timeout, config, *, real_runc, restart_docker: (
             calls.append((port, timeout, config, real_runc, restart_docker)) or True
         ),
     )
 
-    assert ctl.main(["setup", "--real-runc", "/opt/oci/runc"]) == 0
+    assert node_maintenance.main(["setup", "--real-runc", "/opt/oci/runc"]) == 0
     assert calls == [(None, 60, None, "/opt/oci/runc", None)]
 
 
@@ -310,8 +310,10 @@ def test_setup_reports_effective_runtime_config(
     monkeypatch.setattr(
         setup, "request_worker",
         lambda *_args, **_kwargs: {
-            "status": "ok", "role": "worker", "version": setup.__version__,
+            "status": "ok", "role": "worker", "api_version": setup.API_VERSION,
             "schema_version": 1,
+            # 展示版本与本地不同也必须通过：兼容性不看业务版本。
+            "version": "another-build",
         },
     )
 
@@ -343,3 +345,101 @@ def test_pause_backs_up_runtime_config(monkeypatch: pytest.MonkeyPatch, tmp_path
     pause.pause(59075, 0, None)
 
     assert backup.with_suffix(".runtime.env").read_bytes() == runtime_file.read_bytes()
+
+
+# ── setup 的健康校验只看真实协议，不看业务版本 ──────────────────
+
+
+def _healthy_setup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, health: dict,
+) -> SimpleNamespace:
+    """把 setup 的外部副作用换成替身，只留健康校验的真实逻辑在跑。
+
+    这是对 `setup()` 本体的回归：不 mock 掉 setup 自己，只替换文件、数据库、
+    systemctl、Docker 与 HTTP 这一层。
+    """
+    from neu_box import API_VERSION
+
+    calls = SimpleNamespace(resume=0, activate=0, secrets={})
+    monkeypatch.setattr(setup, "require_root", lambda: None)
+    monkeypatch.setattr(setup.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(setup, "migrate_config", lambda _config: None)
+    monkeypatch.setattr(setup, "env_int", lambda _name, _default: 59075)
+    monkeypatch.setattr(setup, "mark_paused", lambda: None)
+    monkeypatch.setattr(setup, "initialize_runtime_config", lambda *a, **k: SimpleNamespace(
+        path=tmp_path / "runtime.env", worker_url="http://127.0.0.1:59075",
+        hook=tmp_path / "hook", real_runc=tmp_path / "runc", cap_guard="drop",
+    ))
+    monkeypatch.setattr(setup, "prepare_docker_config", lambda: None)
+    monkeypatch.setattr(setup, "activate_docker_config", lambda *_a, **_k: calls.__setattr__(
+        "activate", calls.activate + 1) or True)
+    monkeypatch.setattr(setup, "control_worker", lambda *_a: calls.__setattr__(
+        "resume", calls.resume + 1))
+    monkeypatch.setattr(setup, "clear_pause_marker", lambda: None)
+    status = SimpleNamespace(current=8)
+    monkeypatch.setattr(setup, "migrate_database", lambda *a, **k: status)
+    monkeypatch.setattr(setup, "check_database", lambda *a, **k: status)
+    monkeypatch.setattr(setup, "request_worker", lambda *_a, **_k: dict(health))
+    calls.api_version = API_VERSION
+    return calls
+
+
+def test_setup_accepts_health_with_a_different_business_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """演示版本不同（RPM 与 Worker 各自演进）仍能通过并恢复调度。"""
+    from neu_box import API_VERSION, __version__
+
+    calls = _healthy_setup(monkeypatch, tmp_path, {
+        "status": "ok", "role": "worker",
+        "api_version": API_VERSION, "schema_version": 8,
+        "version": "0.0.0-some-other-build",
+    })
+    assert "0.0.0-some-other-build" != __version__
+
+    assert setup.setup(None, 5, tmp_path / "worker.env", restart_docker=True) is True
+    assert calls.resume == 1
+    assert calls.activate == 1
+
+
+def test_setup_accepts_health_without_a_version_field(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from neu_box import API_VERSION
+
+    calls = _healthy_setup(monkeypatch, tmp_path, {
+        "status": "ok", "role": "worker",
+        "api_version": API_VERSION, "schema_version": 8,
+    })
+    assert setup.setup(None, 5, tmp_path / "worker.env", restart_docker=True) is True
+    assert calls.resume == 1
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"role": "webui"},
+        {"api_version": 1},
+        {"api_version": None},
+        {"schema_version": 7},
+        {"status": "degraded"},
+    ],
+)
+def test_setup_rejects_incompatible_health(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, override: dict,
+) -> None:
+    from neu_box import API_VERSION
+
+    health = {
+        "status": "ok", "role": "worker",
+        "api_version": API_VERSION, "schema_version": 8,
+    }
+    health.update(override)
+    calls = _healthy_setup(monkeypatch, tmp_path, health)
+
+    with pytest.raises(RuntimeError) as failure:
+        setup.setup(None, 5, tmp_path / "worker.env", restart_docker=True)
+    assert "健康检查未通过" in str(failure.value)
+    # 校验失败必须保持暂停：不恢复调度、不写 Docker 配置。
+    assert calls.resume == 0
+    assert calls.activate == 0

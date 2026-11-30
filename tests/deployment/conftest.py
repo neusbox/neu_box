@@ -9,8 +9,8 @@
 
 收集隔离：这套用例默认**不参与**开发机上的 ``pytest tests/`` —— 它打真实
 任务、真实设备、真实容器，最后几条用例还会停/起 Worker（SIGTERM MainPID +
-``setup``）。只有显式设置 ``NEU_BOX_DEPLOYMENT_TESTS=1``（``neuboxctl
-test`` 与 ``tests/deployment/run.py`` 都会设置）时才收集。
+``setup``）。只有显式设置 ``NEU_BOX_DEPLOYMENT_TESTS=1``（``neubox node test``
+与 ``tests/deployment/run.py`` 都会设置）时才收集。
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from deployment_support import (  # noqa: E402  (同目录，pytest 已把它放
     DEFAULT_MANIFEST,
     DEFAULT_SERVICE,
     DEFAULT_URL,
-    DEFAULT_CTL,
+    DEFAULT_NEUBOX,
     REAPER_TIMEOUT,
     TASK_TIMEOUT,
     Deployment,
@@ -55,17 +55,17 @@ _FILE_ORDER = (
     "test_maintenance.py",    # 10. 停机维护：停/起服，必须最后
 )
 
-# client 组要求的最低 neubox 版本。
-#
-# 0.3.0 起有 `cancel` 与 release 的 `host_pid`；0.3.1 起 SIGINT 的 handler 在
-# **第一次请求之前**就装好 —— 之前它只在轮询开始时装，`neubox acquire` 刚发出
-# 请求、还没开始轮询的窗口里按 Ctrl-C 会走 Go 的默认动作被信号打死（退出码 -2，
-# 既不取消也不按 130 退），用例 66 会间歇性失败。0.3.2 起有 `docker start`
-# （借条式改绑，用例 84/85），老客户端没有这个子命令；0.3.3 起借不上沙盒也照常
-# start（只打警告）—— 0.3.2 有段时间同时存在"拦住 start"和"放行 start"两份
-# 二进制，版本号一样。0.5.0 起还要验 shell / docker status / restart，因此整组
-# 使用与当前 Worker RPM 同版本的客户端。
-MIN_NEUBOX_VERSION = (0, 5, 0)
+# client 组的前置按**真实能力**判断，不比对业务版本字符串：版本号只用于展示。
+# 每条要求都是一个可执行的具体子命令/开关；缺少它就明确跳过并说明原因。
+REQUIRED_NEUBOX_COMMANDS = (
+    ("acquire",),
+    ("shell",),
+    ("submit",),
+    ("cancel",),
+    ("docker", "status"),
+    ("docker", "restart"),
+    ("docker", "start"),
+)
 
 
 def client_binary() -> str:
@@ -80,8 +80,11 @@ def client_binary() -> str:
 
 
 @functools.lru_cache(maxsize=4)
-def neubox_version(path: str) -> tuple[int, ...] | None:
-    """读 ``neubox --json version``；解析不了返回 None。"""
+def neubox_version(path: str) -> str | None:
+    """读 ``neubox --json version`` 里的展示版本；解析不了返回 None。
+
+    只用于报告头展示 —— 兼容性按能力（真实子命令 / API 版本）判断。
+    """
     try:
         result = subprocess.run(
             [path, "--json", "version"], capture_output=True, text=True,
@@ -93,25 +96,20 @@ def neubox_version(path: str) -> tuple[int, ...] | None:
     except (OSError, subprocess.SubprocessError, ValueError, TypeError,
             AttributeError):
         return None
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(version))
-    if not match:
+    if not str(version).strip():
         return None
-    return tuple(int(part) for part in match.groups())
+    return str(version)
 
 
 def describe_neubox() -> str:
-    """报告头里的 neubox 版本与缺失状态。"""
+    """报告头里的 neubox 展示版本与缺失状态。"""
     path = client_binary()
     if not path:
         return "neubox:       (未安装 → client 组会失败)"
     version = neubox_version(path)
     if version is None:
         return f"neubox:       {path} (version 输出无法解析)"
-    rendered = ".".join(str(part) for part in version)
-    required = ".".join(str(part) for part in MIN_NEUBOX_VERSION)
-    if version < MIN_NEUBOX_VERSION:
-        return f"neubox:       {path} ({rendered} < 要求 {required})"
-    return f"neubox:       {path} ({rendered})"
+    return f"neubox:       {path} ({version})"
 
 
 def pytest_addoption(parser) -> None:
@@ -137,9 +135,12 @@ def pytest_addoption(parser) -> None:
         help=f"Worker 的 systemd 单元（默认 {DEFAULT_SERVICE}）",
     )
     group.addoption(
-        "--deployment-ctl", dest="deployment_ctl",
-        default=DEFAULT_CTL,
-        help=f"管理 CLI 路径，起服用 `neuboxctl setup`（默认 {DEFAULT_CTL}）",
+        "--deployment-neubox", "--deployment-ctl", dest="deployment_neubox",
+        default=DEFAULT_NEUBOX,
+        help=(
+            "neubox 可执行文件路径，起服用 `neubox node setup`"
+            f"（默认 {DEFAULT_NEUBOX}）"
+        ),
     )
     group.addoption(
         "--task-timeout", dest="task_timeout", type=float, default=TASK_TIMEOUT,
@@ -212,7 +213,7 @@ def deployment(request) -> Deployment:
         config=request.config.getoption("deployment_config"),
         manifest=request.config.getoption("deployment_manifest"),
         service=request.config.getoption("deployment_service"),
-        ctl=request.config.getoption("deployment_ctl"),
+        neubox=request.config.getoption("deployment_neubox"),
         task_timeout=request.config.getoption("task_timeout"),
         reaper_timeout=request.config.getoption("reaper_timeout"),
     )
@@ -397,7 +398,7 @@ def neubox_bin(deployment: Deployment) -> str:
     """client(neubox) 组的前置：二进制存在**且版本达标**。
 
     client 与 Worker 已由同一个 RPM 安装；缺失或版本过低都应使部署验收失败，
-    否则 ``neuboxctl test`` 会跳过最需要验证的交互路径。
+    否则 ``neubox node test`` 会跳过最需要验证的交互路径。
     """
     path = client_binary()
     if not path:
@@ -406,18 +407,11 @@ def neubox_bin(deployment: Deployment) -> str:
             "NEU_BOX_CLIENT_BIN 指定二进制路径",
             pytrace=False,
         )
-    version = neubox_version(path)
-    if version is None:
+    missing = support.missing_neubox_commands(path)
+    if missing:
         pytest.fail(
-            f"neubox {path} 的 version 子命令不可用或输出无法解析",
-            pytrace=False,
-        )
-    if version < MIN_NEUBOX_VERSION:
-        pytest.fail(
-            f"neubox {path} 是 {'.'.join(map(str, version))}，低于要求的 "
-            f"{'.'.join(map(str, MIN_NEUBOX_VERSION))}：client 组需要 shell "
-            f"和 docker status/restart；请升级 neubox（或设 "
-            f"NEU_BOX_CLIENT_BIN 指向新版）",
+            f"neubox {path} 缺少 client 组需要的能力：{', '.join(missing)}；"
+            f"请升级 neubox（或设 NEU_BOX_CLIENT_BIN 指向新版）",
             pytrace=False,
         )
     return path

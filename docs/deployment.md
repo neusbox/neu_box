@@ -3,25 +3,64 @@
 ## 部署
 
 ```bash
-# 首次安装：一个 RPM 安装 Worker、client 与 runtime 的程序文件
+# 首次安装：一个 RPM 安装两个主要程序 neuboxd（Worker/daemon）与 neubox（客户端）
+# 这时 neubox 还不存在，所以用 dnf 直接装包。
 sudo dnf install ./neuboxd-<version>-<release>.<arch>.rpm
 sudoedit /etc/neu-box/worker.env          # RPM 已装默认配置，按节点需要修改
-sudo /usr/libexec/neu-box/bin/neuboxctl setup                     # 配置 runtime 与 Docker、迁移数据库、启动 Worker
+sudo neubox node setup                    # 配置 runtime 与 Docker、迁移数据库、启动 Worker
 docker info --format '{{.DefaultRuntime}}'  # 应为 neu-box-runtime
 curl -fsS http://127.0.0.1:59075/healthz
-sudo /usr/libexec/neu-box/bin/neuboxctl test
+sudo neubox node test
 
-# 升级：先 pause，再装同一个包、迁移配置、setup、验收
-sudo /usr/libexec/neu-box/bin/neuboxctl pause
-sudo dnf install ./neuboxd-<version>-<release>.<arch>.rpm
-sudo /usr/libexec/neu-box/bin/neuboxctl setup
-sudo /usr/libexec/neu-box/bin/neuboxctl test
+# 日常升级：一条固定命令，不需要手改版本号
+sudo neubox node update ./neuboxd-latest.<arch>.rpm
 ```
 
-从 `0.5.0-15` 升级到首次采用新入口的版本时，安装前仍需使用已安装版本的
-`sudo /usr/libexec/neu-box/neuboxctl/neuboxctl pause`；安装完成后改用上面的新路径执行 `setup`。
+`neubox node update` 先做不改状态的预检（包、架构、`dnf`/`rpm`、节点组件），
+任何一项缺失都在停服前失败。通过后是有序编排：暂停旧 Worker（排空、备份、清理
+设备、停服）→
+用 `dnf reinstall` 或本地 RPM `install` 换上用户指定的包 → 用**新程序**的维护
+模式 `setup` 并做健康检查。安装后会用 `rpm -q` 确认装上的正是用户给的那个包，
+所以"包管理器返回成功但什么都没换"不会被当成升级成功。若 `setup` 因为 Docker
+配置需要重启而保持暂停，命令以非 0 退出并提示重启 Docker 后执行
+`neubox node resume`，不会假报已就绪。
 
-`pause` 是升级前必须执行的停服路径：排空任务和沙盒、备份数据库和配置、清理旧 BPF pins 后停止 Worker；`setup` 是唯一启动路径：迁移旧配置和 SQLite schema，加载新版 BPF，`/healthz` 通过后恢复调度。启动和停止统一走 `neuboxctl setup` / `pause`，只读观察使用 `systemctl status`、`journalctl`；等待超时可用 `--timeout <秒>` 调整。
+发版时构建会同时输出带构建号的 `neuboxd-<version>-<release>.<arch>.rpm` 和一份
+稳定别名的 `neuboxd-latest.<arch>.rpm`（内容相同）。日常升级用别名就有一条固定
+命令；带构建号的产物保留用于排错与复现。显式指定包路径同样可用，不会用通配符
+一次传入多个包。
+
+`pause` 是升级前必须执行的停服路径：排空任务和沙盒、备份数据库和配置、清理旧 BPF pins 后停止 Worker；`setup` 是唯一启动路径：迁移旧配置和 SQLite schema，加载新版 BPF，`/healthz` 通过后恢复调度。启动和停止统一走 `neubox node setup` / `pause`，只读观察使用 `systemctl status`、`journalctl`；等待超时可用 `--timeout <秒>` 调整。
+
+### 从带 `neuboxctl` 的旧版本迁移
+
+旧版本把管理命令装成独立的 `neuboxctl` 程序。新包不再包含它，
+但升级路径仍然可用：
+
+```bash
+# 旧 Worker 正在运行时，新客户端的 node update 会自动回退到旧私有入口暂停。
+sudo neubox node update ./neuboxd-latest.<arch>.rpm
+```
+
+如果新客户端还没安装，也可以先手工停服再装包。旧包可能把管理命令装在下列
+两条私有路径之一（同一个安装不会两者都有），按**实际存在**的那一个执行，不要
+假设某个版本号对应某一条路径：
+
+```bash
+sudo /usr/libexec/neu-box/bin/neuboxctl pause
+# 上面不存在时改用 bundle 内的入口：
+sudo /usr/libexec/neu-box/neuboxctl/neuboxctl pause
+
+sudo dnf install ./neuboxd-latest.<arch>.rpm
+sudo neubox node setup
+```
+
+装完新包后这些旧路径都不再存在，所有维护动作统一写 `neubox node ...`。
+
+兼容检测只保留在升级窗口里：`neubox node` 会用真实的维护模式探测判断本机
+daemon 是否支持内嵌维护；只有旧 daemon 不认识它时，才回退到旧私有
+`neuboxctl` 完成**暂停**这一步。装完新包后一律调用新程序的维护模式，且新包
+的安装清单里绝不包含 `neuboxctl`。
 
 `pause` 备份数据库时，也会把现有的 `worker.env` 和 `runtime.env` 复制到同一备份目录；
 runtime 配置备份以 `.runtime.env` 结尾。
@@ -29,11 +68,11 @@ runtime 配置备份以 `.runtime.env` 结尾。
 `setup` 从 `worker.env` 的 `NEU_BOX_PORT` 配置 runtime 的 Worker 地址，并生成或迁移
 `/etc/neu-box/runtime.env`。它默认自动查找本机 runc；若找不到，
 或需要显式选择另一个 runtime，使用
-`sudo /usr/libexec/neu-box/bin/neuboxctl setup --real-runc /实际路径`。没有 Docker 的宿主机任务节点可以直接
+`sudo neubox node setup --real-runc /实际路径`。没有 Docker 的宿主机任务节点可以直接
 运行 `setup`。`setup` 每次都会同步 Worker 地址；runtime 的其他手工配置保持不变。
 `setup` 会打印实际使用的 Worker URL、hook 和 runc 路径；需要检查文件内容时，
 查看 `/etc/neu-box/runtime.env`。RPM 安装脚本不编辑 Docker 配置、不启动 Worker、
-不重启 dockerd；这些动作由显式的 `neuboxctl setup` 完成。
+不重启 dockerd；这些动作由显式的 `neubox node setup` 完成。
 
 `setup` 自动将下面两个键合并进 `/etc/docker/daemon.json`，保留其他键和值。
 写入前调用 `dockerd --validate`，并备份旧文件。没有 Docker 的节点跳过这一步。
@@ -52,12 +91,12 @@ runtime 配置备份以 `.runtime.env` 结尾。
 则等待 Docker 启动、验证默认运行时，再恢复 Worker 调度；选 N 则退出并保持 Worker
 暂停。此时在维护窗口手动运行 `sudo systemctl restart docker`，确认
 `docker info --format '{{.DefaultRuntime}}'` 输出 `neu-box-runtime`，最后运行
-`sudo /usr/libexec/neu-box/bin/neuboxctl resume`。非交互环境默认选择 N；可用 `--restart-docker` 自动重启。
+`sudo neubox node resume`。非交互环境默认选择 N；可用 `neubox node setup --restart-docker` 自动重启。
 Docker 重启可能停止当前运行的容器，请先检查 `docker ps`。
 
 ## API 与实机验收
 
-`neuboxctl test` 会访问真实 API、运行任务、占用设备、
+`neubox node test` 会访问真实 API、运行任务、占用设备、
 启动容器，最后的维护用例还会停/起 Worker。必须在维护窗口以 root 执行。
 套件不自动拉取镜像。没有 Docker 或本机没有镜像时跳过容器用例；
 Worker、设备等核心前置条件缺失时仍报告失败。
@@ -66,7 +105,7 @@ Worker、设备等核心前置条件缺失时仍报告失败。
 选择带 `/bin/sh` 的镜像。
 
 ```bash
-sudo /usr/libexec/neu-box/bin/neuboxctl test
+sudo neubox node test
 ```
 
 如需指定普通容器镜像，可在命令前设置 `NEU_BOX_CONTAINER_IMAGE`。套件还覆盖 CLI 的
@@ -155,14 +194,37 @@ uv run --frozen --group build deploy/build_release.py
 
 开发后、构建发布前需确保测试通过，详见[测试文档](testing.md)。
 
+### 版本与构建标识
+
+| 字段 | 来源 | 作用 |
+|---|---|---|
+| RPM `Version` | `src/neu_box/__init__.py` 的 `__version__` | 低频信息，包格式要求 |
+| RPM `Release` | 默认自动生成的 UTC 构建标识 | 区分同版本的多次构建 |
+| `API_VERSION` | `src/neu_box/__init__.py` | **真实兼容性依据**：HTTP 协议版本 |
+| schema version | `src/neu_box/migrations/` 的最大编号 | **真实兼容性依据**：数据库结构 |
+
+`Release` 默认形如 `20250304T050607Z.1a2b3c4d`：精确到秒再加 8 位十六进制随机后缀，同一构建链只
+生成一次并透传给 RPM 打包。两个构建入口（`deploy/build_release.py` 与
+`deploy/rpm/build_rpm.py`）行为一致，都不需要人工改号；需要复现某次构建时用
+`--release <值>` 显式指定。
+
+Worker、客户端与 RPM 的业务版本字符串**可以不同**，构建、启动和验收都不会因此
+拒绝工作：打包时会把三者实际值写进 `/usr/share/neu-box/manifest.json` 供排错，
+真正的检查只有角色、API 版本、schema、架构、原生 ABI、所需能力与二进制来源。
+`build_rpm.py` 会用只读自检探测**实际待打包的 Worker**（`__node_maintenance__
+self-check --json`）来确认角色、API、schema 与维护模式，而不是只看退出码。
+
 构建完成后检查产物：
 
 ```bash
-ls -l dist/rpm/neuboxd-*.rpm
+ls -l dist/rpm/neuboxd-*.rpm          # 带构建号的产物
+ls -l dist/rpm/neuboxd-latest.*.rpm   # 稳定别名副本（内容相同）
 
-rpm -qpi dist/rpm/neuboxd-*.rpm
-rpm -qpl dist/rpm/neuboxd-*.rpm | grep -E 'neuboxctl|neubox|neu-box-(runtime|hook|deployment-tests)'
-rpm -qpR dist/rpm/neuboxd-*.rpm
+rpm -qpi dist/rpm/neuboxd-latest.*.rpm
+rpm -qpl dist/rpm/neuboxd-latest.*.rpm | grep -E 'neubox|neu-box-(runtime|hook|deployment-tests)'
+# 新包不应再包含任何独立的管理 CLI 程序
+rpm -qpl dist/rpm/neuboxd-latest.*.rpm | grep -c neuboxctl   # 期望 0
+rpm -qpR dist/rpm/neuboxd-latest.*.rpm
 ```
 
 构建产物本地自检：
@@ -177,9 +239,7 @@ build/release/pyinstaller-dist/neu-box-deployment-tests/neu-box-deployment-tests
 
 ```shell
 # 程序文件：RPM 安装和管理，不迁移
-/usr/libexec/neu-box/neuboxd/                   neuboxd daemon bundle
-/usr/libexec/neu-box/ctl/                       neuboxctl 管理 CLI bundle
-/usr/libexec/neu-box/bin/neuboxctl             私有管理命令入口
+/usr/libexec/neu-box/neuboxd/                   neuboxd bundle（Worker + 本机维护模式）
 /usr/libexec/neu-box/device_block.o             预编译 BPF object
 /usr/libexec/neu-box/neu-box-sandbox            native sandbox
 /usr/local/bin/neubox                            Go client，唯一公开命令
@@ -204,4 +264,20 @@ build/release/pyinstaller-dist/neu-box-deployment-tests/neu-box-deployment-tests
 /run/neu-box/sandbox-state/                     沙盒运行时状态
 ```
 
-`neuboxd` 只暴露 `serve` 守护进程入口；`setup`、`pause`、`resume`、`db`、`sandbox`、`test` 都由独立的 `neuboxctl` 提供。`neuboxctl` 的实现源码在 `src/neu_box/ctl.py`，由 PyInstaller 打成独立 onedir；配置变量见 [配置文档](configuration.md)。
+安装后只有两个主要程序：`neuboxd`（Worker/守护进程）和 `neubox`（客户端，
+`/usr/local/bin/neubox`，唯一的公开命令）。
+
+`neuboxd` 作为 systemd 服务时只跑 `serve`，不暴露 `setup`/`pause`/`resume`/
+`db`/`sandbox`/`test` 这些公开子命令。同一份程序另有一个隐藏的、一次性的维护
+模式（`__node_maintenance__`），只由本机 `neubox node ...` 调用：它是独立短进程，
+不启动后台服务，也不产生任何远程管理员 API。维护实现随 `neuboxd` 一起打包
+（`src/neu_box/node_maintenance.py`），所以**服务与维护共用同一份 Python 运行时**
+（取消了原来独立的 ctl 运行时）。验收套件仍是单独的 PyInstaller 产物，自带一份
+运行时，不算在这一次合并里。
+
+所有 `neubox node ...` 动作只管理**运行命令的这台机器**：它们不读 `NEU_BOX_URL`，
+`node status` 的健康检查只连本机 `worker.env` 里的端口。需要 root 的动作请按命令
+自己使用 `sudo`，客户端不会自动提权。`--config` 可写在动作前或后，缺值会报用法
+错误且不执行动作。目前只有 `node status` 支持 `--json`，其他 node 动作会明确拒绝
+而不是输出伪 JSON。客户端仍可独立安装，用于远程 `submit`/`list`/`wait` 等日常操作。
+配置变量见 [配置文档](configuration.md)。

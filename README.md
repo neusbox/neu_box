@@ -74,32 +74,36 @@ Neu Box 由本仓库和 WebUI 仓库组成：
 ```bash
 sudo dnf install ./neuboxd-<version>-<release>.<arch>.rpm
 sudoedit /etc/neu-box/worker.env  # RPM 已提供默认配置；按节点需要修改
-sudo /usr/libexec/neu-box/bin/neuboxctl setup
+sudo neubox node setup
 curl -fsS http://127.0.0.1:59075/healthz
 # 维护窗口内运行验收
-sudo /usr/libexec/neu-box/bin/neuboxctl test
+sudo neubox node test
 ```
 
-`neuboxctl setup` 自动查找本机 runc，生成或迁移 runtime 配置，迁移并检查数据库，以暂停状态启动
+安装后只有两个主要程序：`neuboxd`（Worker/守护进程）和 `neubox`（客户端，
+`/usr/local/bin/neubox`）。`neubox node ...` 是本机维护入口，只作用于运行命令的
+这台机器，不会根据 `NEU_BOX_URL` 去远程执行管理员操作。
+
+`neubox node setup` 自动查找本机 runc，生成或迁移 runtime 配置，迁移并检查数据库，以暂停状态启动
 Worker；同时合并并校验 Docker 配置。需要重启 Docker 时会询问 `y/N`，选 Y 则等待 Docker
 启动并恢复调度；选 N 则让 Worker 保持暂停，按提示手动重启 Docker 后运行
-`sudo /usr/libexec/neu-box/bin/neuboxctl resume`。默认等待 Worker 启动 60 秒，可用
+`sudo neubox node resume`。默认等待 Worker 启动 60 秒，可用
 `--timeout` 调整。仅当自动查找不到 runc，或需要指定另一实现时，
-才使用 `sudo /usr/libexec/neu-box/bin/neuboxctl setup --real-runc /实际路径`；生成的配置可查看
+才使用 `sudo neubox node setup --real-runc /实际路径`；生成的配置可查看
 `/etc/neu-box/runtime.env`。
-Worker 默认监听 `0.0.0.0:59075`，运维入口是 `/usr/libexec/neu-box/bin/neuboxctl`；
+Worker 默认监听 `0.0.0.0:59075`，运维入口是 `neubox node`；
 客户端是 `/usr/local/bin/neubox`。RPM 安装脚本不改 `daemon.json`；`setup` 在安装后
 设置 `default-runtime` 和 `runtimes.neu-box-runtime.path`。非交互环境默认暂缓重启，
-可用 `sudo /usr/libexec/neu-box/bin/neuboxctl setup --restart-docker` 自动完成。详见 [部署手册](docs/deployment.md)。
+可用 `sudo neubox node setup --restart-docker` 自动完成。详见 [部署手册](docs/deployment.md)。
 
-`setup` 通过后跑 `neuboxctl test` 做验收：套件随 RPM 安装在
+`setup` 通过后跑 `neubox node test` 做验收：套件随 RPM 安装在
 `/usr/libexec/neu-box/tests/`，是一个自带 pytest 的 PyInstaller 产物（部署机不需要
 Python），打真实 HTTP API、真实任务、真实设备、真实容器，最后几条用例还会按维护
 流程停/起 Worker（给 MainPID 发 SIGTERM、再用 `setup` 拉起）。
 它包含 CLI `submit --script` 工作流。普通容器用例使用本机已有镜像；没有 Docker
 或本机没有镜像时跳过容器用例。Worker 不通、没有空闲卡、卡数不够或已安装
 Docker 的 `default-runtime` 配置错误时会失败并说明原因。要在维护窗口、以 root 运行，参数见
-`neuboxctl test --help`。详见
+`neubox node test --help`。详见
 [部署与升级手册](docs/deployment.md#api-与实机验收)。
 
 ### 日常管理
@@ -111,25 +115,30 @@ Docker 的 `default-runtime` 配置错误时会失败并说明原因。要在维
 /usr/libexec/neu-box/neuboxd/neuboxd --version  # 查看 Worker 版本
 sudo systemctl status neuboxd.service          # 查看服务状态
 sudo journalctl -u neuboxd.service -n 100 -f   # 跟踪 Worker 日志
-sudo /usr/libexec/neu-box/bin/neuboxctl pause           # 唯一的停服路径：排空 → 备份 → cleanup → 停服
-sudo /usr/libexec/neu-box/bin/neuboxctl setup           # 唯一的启动路径：迁移 → 拉起 → 健康检查 → 恢复调度
-sudo /usr/libexec/neu-box/bin/neuboxctl db status       # 查看数据库 schema 状态
-sudo /usr/libexec/neu-box/bin/neuboxctl db backup       # 创建一致的 SQLite 备份
+sudo neubox node pause           # 唯一的停服路径：排空 → 备份 → cleanup → 停服
+sudo neubox node setup           # 唯一的启动路径：迁移 → 拉起 → 健康检查 → 恢复调度
+sudo neubox node db status       # 查看数据库 schema 状态
+sudo neubox node db backup       # 创建一致的 SQLite 备份
 ```
 
 `RefuseManualStop=yes` 是刻意的：`systemctl stop` 和 `systemctl restart` 会被
 systemd 拒绝，因为直接停服务会跳过排空、备份和旧 BPF 清理。
 
-普通 RPM 升级分三步，前一步成功后再执行下一步：
+日常升级用一条固定命令，它按顺序完成暂停、安装或重装、setup 和健康检查：
 
 ```bash
-sudo /usr/libexec/neu-box/bin/neuboxctl pause
-sudo dnf install ./neuboxd-<version>-<release>.<arch>.rpm
-sudo /usr/libexec/neu-box/bin/neuboxctl setup
+sudo neubox node update ./neuboxd-latest.<arch>.rpm
 ```
 
-若当前安装的是 `0.5.0-15`，升级前的 `pause` 仍使用旧入口
-`sudo /usr/libexec/neu-box/neuboxctl/neuboxctl pause`；安装新包后使用上面的新入口执行 `setup`。
+发版产物同时包含带构建号的 `neuboxd-<version>-<release>.<arch>.rpm` 与稳定别名
+`neuboxd-latest.<arch>.rpm`，用别名就不必手抄构建号。也可以显式给出任意包的
+路径；不要用 `*.rpm` 通配符，它会一次展开成多个参数。
+
+从带独立 `neuboxctl` 的旧包升级时，`node update` 会自动识别旧 daemon 并用旧
+私有入口完成暂停这一步（旧入口可能是 `/usr/libexec/neu-box/bin/neuboxctl` 或
+`/usr/libexec/neu-box/neuboxctl/neuboxctl`，按实际存在的那一个，不要假设版本
+与路径的对应关系），装完新包后一律调用新程序的维护模式。新包不再包含
+`neuboxctl`，也不提供它作为公开命令。
 
 旧版 `pause` 暂停接收新任务及分配沙盒，等待运行任务和沙盒结束，再备份数据库与配置、
 清理旧 BPF，全部成功后才停服；pending 任务保留，等待新版 `setup` 完成后继续执行。
@@ -147,6 +156,10 @@ Worker 保持在线且暂停，不会自动杀任务或继续升级。
 ```bash
 # 检查 Worker 和 API 兼容性
 neubox check
+
+# 本机节点维护（只管理运行命令的这台机器）
+sudo neubox node status
+sudo neubox node update ./neuboxd-latest.<arch>.rpm
 
 # 当前终端独占两张设备卡
 neubox acquire --device-num 2
@@ -203,14 +216,18 @@ curl http://127.0.0.1:59075/status
 
 ## 兼容性
 
-| 组件 | 当前系列 | 兼容要求 |
-|---|---|---|
-| Worker | `0.5.x` | `api_version = 2` |
-| WebUI | `0.1.x` | Worker `>= 0.4.0` |
-| `neubox` 与 OCI runtime | 与 Worker 同版本 | 同一 RPM 构建、安装和升级 |
+兼容性由**协议与能力**决定，不比对业务版本字符串：
 
-`API_VERSION` 只在发生破坏性 HTTP 契约变更时递增。部署前可使用
-`neubox check` 或 `/healthz` 验证兼容性。
+| 依据 | 说明 |
+|---|---|
+| `API_VERSION = 2` | Worker HTTP 契约；破坏性变更时才递增 |
+| schema version | SQLite 迁移的最大编号 |
+| 架构与原生 ABI | ELF 架构、OCI runtime spec、hook phase |
+| 客户端能力 | `neubox --json version` 列出 `capabilities` |
+
+Worker、客户端与 RPM 的展示版本可以不同。部署前用 `neubox check` 或 `/healthz`
+核对真实的 API 版本与 schema；`neubox node status` 会同时给出本机安装的包、
+服务状态、维护模式与健康摘要。
 
 ## 隔离边界
 
@@ -241,7 +258,7 @@ binutils，详见
 维护。执行顺序是不碰卡的在前，会停/起 Worker 的维护组独占最后。各组使用 fixture
 检查前置条件；缺少可选 Docker 时跳过容器用例，核心前置缺失时报错。它被打成 PyInstaller onedir 产物随 RPM
 安装到 `/usr/libexec/neu-box/tests/`，对已部署的 Worker 用
-`neuboxctl test` 运行。它会创建真实任务、占用设备、起真实容器，还会重启
+`neubox node test` 运行。它会创建真实任务、占用设备、起真实容器，还会重启
 Worker，应在维护窗口以 root 执行。
 
 开发机上这套用例默认**不参与** `pytest tests/`（它需要一台部署好的机器）；要跑
@@ -278,10 +295,14 @@ thirds/webui/         WebUI submodule
 
 ## 版本与发布
 
-- 发布版本定义在 `src/neu_box/__init__.py`，构建时注入客户端和 runtime
+- `__version__`（`src/neu_box/__init__.py`）是低频展示信息，构建时注入客户端
+- `API_VERSION` 与数据库 schema 版本是真正的兼容性依据
 - 构建入口为 `deploy/build_release.py`，产物写入 `dist/rpm/`
+- RPM Release 默认自动生成 UTC 构建标识，无需手工改号；`--release` 用于复现
+- 产物包含带构建号的包和一份 `neuboxd-latest.<arch>.rpm` 稳定别名
+- 构建不会因为 Worker、客户端与 RPM 展示版本不同而拒绝工作；`manifest.json`
+  记录实际值用于排错
 - GitHub Release 使用 `v<version>` tag，并为 x86_64、aarch64 分别发布一个 RPM
-- RPM 的 Version 取自 `src/neu_box/__init__.py`；修订构建应递增 Release
 
 ## 参与项目
 

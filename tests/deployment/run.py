@@ -4,7 +4,7 @@
 两种跑法都能用，行为一致：
 
   * 源码：``NEU_BOX_DEPLOYMENT_TESTS=1 python tests/deployment/run.py --url ...``
-  * 冻结（RPM 里的样子）：``neuboxctl test [pytest 参数...]``
+  * 冻结（RPM 里的样子）：``neubox node test [pytest 参数...]``
 
 它做三件事：把 ``NEU_BOX_DEPLOYMENT_TESTS=1`` 设上（否则 conftest 会把整个
 目录屏蔽掉，开发机上的 ``pytest tests/`` 才不会被这套用例污染）、找到套件目
@@ -53,7 +53,7 @@ def _worker_ready(url: str) -> bool:
         reason = str(exc)
     print(
         f"实机验收未开始：Worker 健康检查失败（{endpoint}）：{reason}\n"
-        "先执行 sudo /usr/libexec/neu-box/bin/neuboxctl setup，"
+        "先执行 sudo /usr/libexec/neu-box/bin/neubox node setup，"
         "确认 /healthz 可访问，再运行 test。",
         file=sys.stderr,
     )

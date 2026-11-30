@@ -73,7 +73,7 @@ runtime 和 hook **不碰 BPF、不碰数据库**，只负责把可信的运行�
 `default-runtime` 指向一个不存在或跑不起来的二进制，dockerd 会**起不了任何容器**。
 所以：
 
-- 用户先安装 RPM，用 `neuboxctl setup` 确认 runtime、hook 和真正的 runc 可执行，并合并 `daemon.json`；
+- 用户先安装 RPM，用 `neubox node setup` 确认 runtime、hook 和真正的 runc 可执行，并合并 `daemon.json`；
 - 卸载前先手动从 `daemon.json` 移除 Neu Box runtime 配置，**再**卸载 RPM；
 - RPM 的 `%preun` 守住同一个不变式：`daemon.json` 还指着 `neu-box-runtime`
   时拒绝 `rpm -e`。
@@ -140,7 +140,7 @@ runtime 和 hook **不碰 BPF、不碰数据库**，只负责把可信的运行�
 - **任何失败（沙盒不存在、正在销毁、连不上 Worker、超时、5xx、400、身份冲突 409…）→ 退非 0。**
   已声明受管的容器不能在没有预期授权时启动：放行之后容器里会发生什么、为什么补不回来，见
   [`../../../docs/container-registration.md`](../../../docs/container-registration.md)；而"拿不到答案"那一类更危险 ——
-  `neuboxctl pause` 的窗口里 BPF 是拆掉的，那时的容器会直接把全部卡拿走。
+  `neubox node pause` 的窗口里 BPF 是拆掉的，那时的容器会直接把全部卡拿走。
   对旧容器执行原生 `docker start`，若它的 annotation 指向已释放的沙盒，
   runtime 会拒绝启动。需要先取得新沙盒，再通过 `neubox docker start` 借出本次授权。
 - 不从 argv 读、也不额外发 `container_cgroup` / `mount_namespace`：那两个值是
@@ -154,7 +154,7 @@ runc 杀掉 hook 时连错误信息都拿不到。
 ## 运行配置
 
 `/etc/neu-box/runtime.env`（角色约定：`/etc/neu-box/<role>.env`，dotenv 格式，
-键一律 `NEU_BOX_*` 前缀）。这份文件由 `neuboxctl setup`
+键一律 `NEU_BOX_*` 前缀）。这份文件由 `neubox node setup`
 生成和迁移，**不由 RPM 安装**。仓库里的
 `../../../deploy/config/runtime.env.example` 只是键的文档：
 
@@ -167,7 +167,7 @@ runc 杀掉 hook 时连错误信息都拿不到。
 | `NEU_BOX_CAP_GUARD` | `drop` | 对请求全套 capability 的容器执行 `drop`、`deny` 或 `off`，详见上文「能力位守卫」 |
 
 文件里另有一个 `NEU_BOX_CONFIG_VERSION`，标记配置文件格式，与软件版本分开。
-`neuboxctl setup` 接受当前的版本 1，也接受未标版本的文件（视为版本 0），补齐
+`neubox node setup` 接受当前的版本 1，也接受未标版本的文件（视为版本 0），补齐
 缺失键后写成版本 1；未知版本会报错。配置维护在部署时执行，不在容器创建路径上跑。
 runtime 本身没有常驻进程，读取配置时仍会对缺失键使用内置默认值。
 
@@ -185,7 +185,7 @@ runtime 本身没有常驻进程，读取配置时仍会对缺失键使用内置
 RPM 提供初始文件，`runtime.env` 由 `setup` 生成，供 Docker 启动的 runtime 和 hook 读取。
 
 `NEU_BOX_WORKER_URL` 的端口由 `worker.env` 的 `NEU_BOX_PORT` 决定。每次运行
-`neuboxctl setup` 都会同步这个值；修改 Worker 端口后重新运行 `setup`。
+`neubox node setup` 都会同步这个值；修改 Worker 端口后重新运行 `setup`。
 `setup` 默认自动查找 runc；只有找不到或需要显式覆盖时才使用
 `--real-runc /实际路径`。
 

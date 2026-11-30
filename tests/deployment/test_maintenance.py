@@ -1,7 +1,7 @@
 """第 3 层 · 停机维护（manifest 17、18、36、41、43、54、81、82）。
 
 这一组全是**会动服务**的用例：`POST /maintenance/pause`、SIGTERM MainPID、
-`neuboxctl setup` 起服、停服窗口里的容器行为、以及重启时的对账。它们必须排在
+`neubox node setup` 起服、停服窗口里的容器行为、以及重启时的对账。它们必须排在
 整套验收的最后 —— 停服会把并发用例的沙盒和任务一起带走。
 
 为什么单独成组：这些用例彼此之间是"先后顺序有意义"的，散在基本盘/容器/调度/
@@ -10,8 +10,8 @@
 就是执行顺序（见 ``conftest._FILE_ORDER``）。
 
 停/起服的机制（全组共用）：单元是 ``RefuseManualStop=yes``，``systemctl
-stop/restart`` 会被拒；所以停服是给 MainPID 发 SIGTERM（和 ``neuboxctl
-pause`` 停服做的事一样），起服是 ``neuboxctl setup``（它会迁移配置与数据库、
+stop/restart`` 会被拒；所以停服是给 MainPID 发 SIGTERM（和 ``neubox node
+pause`` 停服做的事一样），起服是 ``neubox node setup``（它会迁移配置与数据库、
 清掉遗留的 ``.paused`` 标记、恢复调度）。
 """
 
@@ -43,7 +43,7 @@ def test_pause_refuses_new_work_until_restart(basic):
 
     重启由 ``restart_worker()`` 完成：先给 MainPID 发 SIGTERM（``systemctl
     stop/restart`` 被单元的 ``RefuseManualStop=yes`` 拒绝），再用
-    ``neuboxctl setup`` 拉起 —— 后者会清掉遗留的 ``.paused`` 标记并恢复
+    ``neubox node setup`` 拉起 —— 后者会清掉遗留的 ``.paused`` 标记并恢复
     调度，所以重启之后 Worker 一定能接任务。
     """
     health = basic.client.maintenance()
@@ -99,9 +99,9 @@ def test_pause_refuses_new_work_until_restart(basic):
 def test_restart_recovers_state(basic):
     """18 · 服务重启后状态恢复。
 
-    重启的机制是 SIGTERM MainPID + ``neuboxctl setup``（见
+    重启的机制是 SIGTERM MainPID + ``neubox node setup``（见
     ``restart_worker()``）：``systemctl restart`` 被单元拒绝，也不用
-    ``neuboxctl pause`` —— 那个会先等运行中的任务结束，而这条用例
+    ``neubox node pause`` —— 那个会先等运行中的任务结束，而这条用例
     恰恰要在任务还在跑的时候把 Worker 停掉，看启动恢复怎么收尾它。
     """
     baseline_idle = basic.idle_devices()
@@ -146,8 +146,8 @@ def test_worker_down_blocks_annotated_container(container, container_image):
 
     停服用 ``stop_worker()``（SIGTERM MainPID，和 ``pause`` 停服做的事一样；
     ``systemctl stop`` 被单元的 ``RefuseManualStop=yes`` 拒绝），恢复用
-    ``start_worker()``（``neuboxctl setup``）。这里不能用
-    ``neuboxctl pause`` 停：它要先等到 ``quiet=true``，而本用例手里
+    ``start_worker()``（``neubox node setup``）。这里不能用
+    ``neubox node pause`` 停：它要先等到 ``quiet=true``，而本用例手里
     还攥着一个 active 沙盒，pause 只会一直等。
     """
     container.require_service_control()
@@ -199,8 +199,8 @@ def test_restart_reconciles_orphan_registration(single_card):
     没人兜底的话，残留的 mnt ns inum 在内核复用之后会让新容器白捡一份授权。
 
     停/起用 ``stop_worker()`` / ``start_worker()``（SIGTERM MainPID 后由
-    ``neuboxctl setup`` 拉起）：单元的 ``RefuseManualStop=yes`` 拒绝
-    ``systemctl stop/restart``，而 ``neuboxctl pause`` 会先等沙盒
+    ``neubox node setup`` 拉起）：单元的 ``RefuseManualStop=yes`` 拒绝
+    ``systemctl stop/restart``，而 ``neubox node pause`` 会先等沙盒
     全部回收 —— 本用例正需要带着一个 active 沙盒重启。启动对账
     （``SbxManager.reconcile_containers``）在标记检查之前执行，所以走 setup
     的暂停启动同样会跑到。
@@ -264,19 +264,19 @@ def test_restart_reconciles_orphan_registration(single_card):
     single_card.wait_idle_at_least(baseline)
 
 @pytest.mark.deployment_restart
-def test_neuboxctl_pause_setup_roundtrip(basic):
-    """43 · 公开 `neuboxctl pause` / `neuboxctl setup` 的升级路径。"""
+def test_node_pause_setup_roundtrip(basic):
+    """43 · 公开 `neubox node pause` / `neubox node setup` 的升级路径。"""
     before = basic.status()
     assert before["maintenance"]["paused"] is False, before["maintenance"]
 
     # "等运行中的任务结束"是 pause 的**产品行为**，要保留；但用例没必要陪它无限
-    # 等：给它自己 60s 的等待预算，超了由 neuboxctl 报错退出（报错信息里带着
+    # 等：给它自己 60s 的等待预算，超了由 neubox node 报错退出（报错信息里带着
     # 当前 maintenance 状态，比被外面 SIGKILL 好查）。外层 90s 只是兜底 ——
     # 60s 等待之外还有备份库、sandbox cleanup、停服三段要做。
-    paused = basic.run_ctl("pause", "--timeout", "60", timeout=90)
+    paused = basic.run_node("pause", "--timeout", "60", timeout=90)
     assert "数据库备份:" in paused.stdout, paused.stdout
     assert "配置备份:" in paused.stdout, paused.stdout
-    assert not basic.service_active(), "neuboxctl pause 返回后服务仍在运行"
+    assert not basic.service_active(), "neubox node pause 返回后服务仍在运行"
     basic.wait_worker_down(timeout=20.0)
 
     basic.start_worker(timeout=90)
@@ -377,7 +377,7 @@ def test_restart_keeps_acquire_sandbox_but_stops_its_container(
     两条不同的口径，这里一次验完：
 
     * 沙盒属于用户的终端，Worker 崩一次不该把它带走（清场入口是
-      ``neuboxctl pause``）；借出去的终端和它的卡都还在。
+      ``neubox node pause``）；借出去的终端和它的卡都还在。
     * 容器则相反 —— 跨崩溃续授权不闭环：容器退出监听（mnt ns fd + pidfd）是
       内存态，重启后全丢，而驱动那张按 mnt ns 缓存的 UDA 表还在，等于把崩溃前
       发出的授权接回来。所以启动时一律停掉（容器不删，可写层留着）。
@@ -412,7 +412,7 @@ def test_restart_keeps_acquire_sandbox_but_stops_its_container(
         record = single_card.find_sandbox(name)
         assert record is not None, (
             f"重启把 acquire 沙盒 {name} 也清掉了 —— 它属于用户的终端，"
-            f"只有 neuboxctl pause 才是清场入口"
+            f"只有 neubox node pause 才是清场入口"
         )
         assert record["state"] == "ACTIVE", record
         assert process_alive(terminal.pid), (
